@@ -686,6 +686,11 @@ def _add_uint8_scalar(
 ) -> NDArray[np.uint8]:
     # One saturating pass over all channels; int() truncates like the channel-vector LUT.
     offset = int(value)
+    if img.size == 1:
+        # OpenCV reads a 1x1 array as the scalar operand and returns a 4x1 result.
+        result = np.empty(img.shape, dtype=np.uint8) if out is None else out
+        result.fill(min(max(img.item() + offset, 0), 255))
+        return result
     rows = img.reshape(-1, img.shape[-2] * img.shape[-1])
     operation = cv2.add if offset >= 0 else cv2.subtract
     if out is not None and out.flags.c_contiguous:
