@@ -143,7 +143,8 @@ def maybe_process_in_chunks(
                     for i in range(2):
                         chunk = img[:, :, index + i : index + i + 1]
                         chunk = process_fn(chunk, *all_args, **chunk_kwargs)
-                        chunk = np.expand_dims(chunk, -1)
+                        if chunk.ndim == 2:
+                            chunk = np.expand_dims(chunk, -1)
                         if out is None:
                             out = np.empty((*chunk.shape[:2], num_channels), dtype=img.dtype)
                         out[:, :, offset : offset + 1] = chunk
