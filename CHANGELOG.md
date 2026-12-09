@@ -21,6 +21,8 @@ Speedups are single-thread public calls, macOS M4 Max / GCP Cascade Lake medians
   `normalize` 3.5× / 4.8×; `add_weighted` 9.3× / 24×.
 - uint8 per-channel `mean_std`/`std` with `keepdims=True`: 25× / 67×.
 - `box_blur(uint8)`: no source copy, 1.12× / 1.11×.
+- `add(uint8 RGB, shared float32 field)`: one mixed-depth OpenCV call instead of a pass per channel, 1.2× on macOS
+  M4 Max (not measured on Linux). The transient operand grows from 5 to 8 bytes per pixel.
 
 ### Fixed
 

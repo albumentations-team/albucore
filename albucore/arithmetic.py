@@ -670,17 +670,12 @@ def _add_shared_uint8_rgb(
     value: NDArray[np.float32],
     out: NDArray[np.uint8] | None,
 ) -> NDArray[np.uint8] | None:
-    # Mixed-depth addition uses a signed integer intermediate.
-    if not (np.min(value) >= -(2**30) and np.max(value) < 2**30):
+    # An int16 operand holds the truncated field exactly; wider values take the general route.
+    if not (np.min(value) >= -(2**15) and np.max(value) < 2**15):
         return None
-    operand = np.trunc(value, order="C")
-    result = np.empty(img.shape, dtype=np.uint8) if out is None else out
-    plane = np.empty(img.shape[:2], dtype=np.uint8)
-    for channel in range(NUM_RGB_CHANNELS):
-        cv2.extractChannel(img, channel, dst=plane)
-        cv2.add(plane, operand, dst=plane, dtype=cv2.CV_8U)
-        cv2.insertChannel(plane, result, channel)
-    return result
+    operand = value.astype(np.int16)
+    result = cv2.add(img, cv2.merge((operand, operand, operand)), dst=out, dtype=cv2.CV_8U)
+    return cast("NDArray[np.uint8]", result) if out is None else out
 
 
 def _add_uint8_scalar(
