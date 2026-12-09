@@ -21,10 +21,14 @@ Speedups are single-thread public calls, macOS M4 Max / GCP Cascade Lake medians
   `normalize` 3.5× / 4.8×; `add_weighted` 9.3× / 24×.
 - uint8 per-channel `mean_std`/`std` with `keepdims=True`: 25× / 67×.
 - `box_blur(uint8)`: no source copy, 1.12× / 1.11×.
+- `add(uint8 RGB, shared float32 field)`: banded mixed-depth OpenCV addition instead of a pass per channel,
+  1.1–1.2× on macOS M4 Max (not timed on Linux). Peak memory is below the previous route for images with two or
+  more rows.
 
 ### Fixed
 
 - `add(uint8 image with C>4, value > 255)` raised `OverflowError`; it now saturates like other channel counts.
+- `add(uint8 single-pixel single-channel image, scalar)` raised `ValueError`, or left a supplied `out` unchanged.
 
 ### Removed
 

@@ -82,7 +82,40 @@ def test_add_uint8_rgb_channel_vector_truncates_extended_precision() -> None:
     np.testing.assert_array_equal(result, expected, strict=True)
 
 
-@pytest.mark.parametrize("value", [-500.75, 500.75, -(2**31), float("inf"), float("nan")])
+@pytest.mark.parametrize("shape", [(1, 1, 1), (1, 1, 1, 1)])
+@pytest.mark.parametrize(("value", "expected"), [(5.9, 142), (-5.9, 132), (500, 255), (-500, 0)])
+@pytest.mark.parametrize("output", ["allocate", "separate", "alias"])
+def test_add_uint8_single_element_scalar(shape: tuple[int, ...], value: float, expected: int, output: str) -> None:
+    image = np.full(shape, 137, dtype=np.uint8)
+    destination = {"allocate": None, "separate": np.empty_like(image), "alias": image}[output]
+
+    result = add(image, value, out=destination)
+
+    np.testing.assert_array_equal(result, np.full(shape, expected, dtype=np.uint8), strict=True)
+    if destination is not None:
+        assert result is destination
+
+
+@pytest.mark.parametrize("offset", [0.0, 40_000.0])
+@pytest.mark.parametrize("output", ["allocate", "separate", "alias"])
+@pytest.mark.parametrize("shape", [(65, 64), (257, 300), (2, 2048)])
+def test_add_shared_uint8_field_in_bands(shape: tuple[int, int], output: str, offset: float) -> None:
+    rng = np.random.default_rng(137)
+    image = rng.integers(0, 256, (*shape, 3), dtype=np.uint8)
+    field = rng.normal(0, 112.2, (*shape, 1)).astype(np.float32)
+    field[-1, -1] += offset
+    expected = np.clip(image + np.trunc(field).astype(np.int64), 0, 255).astype(np.uint8)
+    destination = {"allocate": None, "separate": np.empty_like(image), "alias": image}[output]
+
+    result = add(image, field, out=destination)
+
+    np.testing.assert_array_equal(result, expected, strict=True)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [-500.75, 500.75, -32768.5, -32769.0, 32767.5, 32768.0, -(2**31), float("inf"), float("nan")],
+)
 def test_add_shared_uint8_field_preserves_saturation(value: float) -> None:
     image = np.full((65, 65, 3), 137, dtype=np.uint8)
     field = np.full((65, 65, 1), value, dtype=np.float32)
