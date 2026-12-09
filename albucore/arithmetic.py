@@ -74,6 +74,7 @@ else:
 _NUMPY_FLOAT16_C9_VECTOR_MIN_ELEMENTS = 184_320
 _CV16F_VECTOR_MIN_ELEMENTS = 61_440
 _MIXED_UINT8_ADD_MIN_ELEMENTS = 4_096 if _MACOS_ARM64 else 1_048_576
+_SHARED_ADD_BAND_PIXELS = 65_536
 _MACOS_UINT8_INTEGER_MULTIPLY_MAX_ELEMENTS = 61_440
 _LINUX_UINT8_INTEGER_MULTIPLY_MAX_ELEMENTS = 24_576
 _UINT8_INTEGER_MULTIPLY_MAX_ELEMENTS = (
@@ -670,12 +671,21 @@ def _add_shared_uint8_rgb(
     value: NDArray[np.float32],
     out: NDArray[np.uint8] | None,
 ) -> NDArray[np.uint8] | None:
-    # An int16 operand holds the truncated field exactly; wider values take the general route.
-    if not (np.min(value) >= -(2**15) and np.max(value) < 2**15):
+    # Mixed-depth addition uses a signed integer intermediate.
+    low, high = np.min(value), np.max(value)
+    if not (low >= -(2**30) and high < 2**30):
         return None
-    operand = value.astype(np.int16)
-    result = cv2.add(img, cv2.merge((operand, operand, operand)), dst=out, dtype=cv2.CV_8U)
-    return cast("NDArray[np.uint8]", result) if out is None else out
+    # int16 holds the truncated field exactly; clipping a wider field first saturates the same.
+    wide = low < -(2**15) or high >= 2**15
+    result = np.empty(img.shape, dtype=np.uint8) if out is None else out
+    # A band is at most half the image, so the temporary operands stay below one float32 plane plus one uint8 plane.
+    rows = max(1, min(img.shape[0] // 2, _SHARED_ADD_BAND_PIXELS // img.shape[1]))
+    for start in range(0, img.shape[0], rows):
+        band = slice(start, start + rows)
+        field = value[band]
+        operand = (field.clip(-255, 255) if wide else field).astype(np.int16)
+        cv2.add(img[band], cv2.merge((operand, operand, operand)), dst=result[band], dtype=cv2.CV_8U)
+    return result
 
 
 def _add_uint8_scalar(
