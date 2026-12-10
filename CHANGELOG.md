@@ -29,6 +29,10 @@ Speedups are single-thread public calls, macOS M4 Max / GCP Cascade Lake medians
 
 - `add(uint8 image with C>4, value > 255)` raised `OverflowError`; it now saturates like other channel counts.
 - `add(uint8 single-pixel single-channel image, scalar)` raised `ValueError`, or left a supplied `out` unchanged.
+- Images with more channels than OpenCV supports (129+ with OpenCV 5) raised `cv2.error` in the filters, morphology,
+  `resize`, `copy_make_border`, `power`, `exp`, float32 `add_weighted`, uint8 per-channel lookup tables (`add`,
+  `multiply`, `power`, `multiply_add` with channel vectors, `normalize`, `normalize_per_image`), uint8 field
+  arithmetic, global `min_max` normalization and `match_histograms_uint8`.
 
 ### Removed
 

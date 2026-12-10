@@ -11,7 +11,13 @@ import stringzilla as sz
 import torch
 
 from albucore.tensor_bridge import numpy_to_tensor_layout, numpy_to_tensor_storage, tensor_to_numpy_channel_last
-from albucore.utils import _LINUX_X86_64, _MACOS_ARM64, MAX_OPENCV_WORKING_CHANNELS
+from albucore.utils import (
+    _LINUX_X86_64,
+    _MACOS_ARM64,
+    _MAX_OPENCV_CHANNELS,
+    MAX_OPENCV_WORKING_CHANNELS,
+    _opencv_elementwise_view,
+)
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -30,8 +36,16 @@ def _cv2_lut_channel_last(img: NDArray[np.uint8], lut: np.ndarray, *, out: np.nd
         np.copyto(out, _cv2_lut_channel_last(img, lut))
         return out
     num_channels = img.shape[-1]
-    source = img if img.ndim == 3 else np.ascontiguousarray(img).reshape(-1, img.shape[-2], num_channels)
     result = np.empty(img.shape, dtype=lut.dtype) if out is None else out
+    if num_channels > _MAX_OPENCV_CHANNELS:
+        if not img.size:
+            return result
+        for channel in range(num_channels):
+            plane = img[..., channel]
+            table = lut if lut.ndim == 1 else np.ascontiguousarray(lut[:, 0, channel])
+            result[..., channel] = cv2.LUT(plane.reshape(-1, img.shape[-2]), table).reshape(plane.shape)
+        return result
+    source = img if img.ndim == 3 else np.ascontiguousarray(img).reshape(-1, img.shape[-2], num_channels)
     # Flattening first removes zero strides on singleton axes without copying.
     cv2.LUT(source, lut, dst=result.reshape(-1).reshape(source.shape))
     return result
@@ -47,9 +61,10 @@ def _apply_float_lut(
     lut = lut.astype(np.float32, copy=False)
     if lut.ndim == 1:
         if out is not None and out.flags.c_contiguous:
-            cv2.LUT(img, lut, dst=out.reshape(-1).reshape(img.shape))
+            source = _opencv_elementwise_view(img)
+            cv2.LUT(source, lut, dst=out.reshape(-1).reshape(source.shape))
             return out
-        shared_result = cast("NDArray[np.float32]", cv2.LUT(img, lut).reshape(img.shape))
+        shared_result = cast("NDArray[np.float32]", cv2.LUT(_opencv_elementwise_view(img), lut).reshape(img.shape))
         if out is not None:
             np.copyto(out, shared_result)
             return out

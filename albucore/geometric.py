@@ -2,7 +2,7 @@
 
 Drop-in for cv2.warpAffine, cv2.warpPerspective, cv2.copyMakeBorder, cv2.remap.
 Chunking when OpenCV limits apply. blur, GaussianBlur, medianBlur, resize, filter2D
-work out of the box for >4ch — use cv2 directly.
+accept more than 4 channels, but only up to ``get_opencv_max_channels()``.
 OpenCV channel limits: see ``benchmarks/README.md``.
 """
 
@@ -30,9 +30,9 @@ from albucore.tensor_bridge import (
 from albucore.utils import (
     _LINUX_X86_64,
     _MACOS_ARM64,
+    _MAX_OPENCV_CHANNELS,
     MAX_OPENCV_WORKING_CHANNELS,
     get_num_channels,
-    get_opencv_max_channels,
     maybe_process_in_chunks,
 )
 
@@ -47,7 +47,6 @@ _RESIZE3D_NEAREST_TAKE_MAX_AXIS = 1 << 24
 _RESIZE3D_DEPTH_ONE_MIN_ELEMENTS = 4_096
 # remap does not support INTER_LINEAR_EXACT; only CUBIC/LANCZOS4 need chunking
 _REMAP_INTERP_NEEDS_CHUNK = {cv2.INTER_CUBIC, cv2.INTER_LANCZOS4}
-_MAX_OPENCV_CHANNELS = get_opencv_max_channels()
 _RESIZE_TENSOR_FLOAT16_LINEAR_MIN_ELEMENTS = 16_384
 _RESIZE_TENSOR_FLOAT16_NEAREST_MIN_ELEMENTS = 61_440
 _LINUX_FLOAT16_TENSOR_PAD_MAX_ELEMENTS = 3_686_400
@@ -865,9 +864,9 @@ def copy_make_border(
 ) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | torch.Tensor:
     """Pad image with border. Drop-in for cv2.copyMakeBorder with multi-channel support.
 
-    Chunks only when C > 4 AND value is per-channel (len>4, non-uniform). Otherwise
-    uses cv2.copyMakeBorder directly. For BORDER_CONSTANT with scalar or len<=4,
-    no chunking needed.
+    Images above the OpenCV channel limit are processed in chunks of up to 4 channels. Per-channel
+    BORDER_CONSTANT values (C > 4, len>4, non-uniform) are filled with NumPy. Otherwise uses
+    cv2.copyMakeBorder directly.
 
     Args:
         img: (H, W, C) uint8, float16, or float32 image.
@@ -927,6 +926,21 @@ def copy_make_border(
         border_value_cv2 = 0
 
     border_value_arg = cast("float | tuple[float, ...]", border_value_cv2)
+
+    if num_channels > _MAX_OPENCV_CHANNELS:
+        return cast(
+            "NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]",
+            maybe_process_in_chunks(
+                cv2.copyMakeBorder,
+                top=top,
+                bottom=bottom,
+                left=left,
+                right=right,
+                borderType=border_type,
+                value=border_value_arg,
+                dst=dst,
+            )(img),
+        )
 
     return cast(
         "NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]",
@@ -1296,8 +1310,9 @@ def resize(
     """Resize image. Drop-in for cv2.resize with full multi-channel support.
 
     cv2.resize with INTER_AREA asserts cn <= 4 internally on downscale, so 5+ channel images
-    being downscaled with INTER_AREA are processed in chunks of up to 4 channels.
-    All other cases are passed directly to cv2.resize.
+    being downscaled with INTER_AREA are processed in chunks of up to 4 channels, as are images
+    above the OpenCV channel limit (uint8 linear: one plane at a time). All other cases are passed
+    directly to cv2.resize.
     Contiguous float16 NCHW and multi-channel CHW Tensors use native CPU nearest interpolation from 61,440 elements;
     single-channel CHW keeps the existing route. For linear interpolation, multi-channel Tensors that shrink an axis
     use float32 Torch interpolation and cast back to float16; upscales use the float32 OpenCV bridge. NumPy inputs use
@@ -1321,6 +1336,17 @@ def resize(
             if half_result is not None:
                 return half_result
         return dispatch_tensor_image(img, layout, resize, dsize, fx, fy, interpolation)
+
+    if img.shape[-1] > _MAX_OPENCV_CHANNELS:
+        if img.dtype == np.uint8 and interpolation == cv2.INTER_LINEAR:
+            # OpenCV's multi-channel uint8 linear kernels round differently from the single-channel one.
+            return np.dstack(
+                [
+                    cv2.resize(img[..., channel], dsize, fx=fx, fy=fy, interpolation=interpolation)
+                    for channel in range(img.shape[-1])
+                ],
+            )
+        return maybe_process_in_chunks(resize, dsize=dsize, fx=fx, fy=fy, interpolation=interpolation)(img)
 
     if img.dtype == np.float16:
         nearest_result = _resize_float16_nearest(img, dsize, fx, fy, interpolation)

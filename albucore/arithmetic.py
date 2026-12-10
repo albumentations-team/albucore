@@ -37,6 +37,7 @@ from albucore.utils import (
     _is_float16_image,
     _is_float32_image,
     _is_uint8_image,
+    _opencv_elementwise_view,
     clip,
     convert_value,
     get_num_channels,
@@ -407,10 +408,12 @@ def _multiply_uint8_opencv(
     prepared = _prepare_array_value(img, value, "multiply")
     if prepared.dtype == np.uint8 and (out is None or out.flags.c_contiguous):
         # Integer products are exact, so CV_8U saturation equals the truncating float clip.
-        result_u8 = cv2.multiply(img, prepared, dst=out)
+        dst = None if out is None else _opencv_elementwise_view(out)
+        result_u8 = cv2.multiply(_opencv_elementwise_view(img), _opencv_elementwise_view(prepared), dst=dst)
         return cast("NDArray[np.uint8]", result_u8.reshape(img.shape) if out is None else out)
     operand = prepared.astype(np.float32, copy=False)
-    result = cast("NDArray[np.float32]", cv2.multiply(img, operand, dtype=cv2.CV_32F).reshape(img.shape))
+    product = cv2.multiply(_opencv_elementwise_view(img), _opencv_elementwise_view(operand), dtype=cv2.CV_32F)
+    result = cast("NDArray[np.float32]", product.reshape(img.shape))
     return clip(result, np.uint8, out=out)
 
 
@@ -752,16 +755,23 @@ def _add_uint8_opencv(
         ):
             # The operand is truncated already. Explicit dtype enables mixed-depth addition.
             destination = None if out is None else out.reshape(-1).reshape(img.shape)
-            result = cv2.add(img, operand, dst=destination, dtype=cv2.CV_8U)
+            result = cv2.add(
+                _opencv_elementwise_view(img),
+                _opencv_elementwise_view(operand),
+                dst=None if destination is None else _opencv_elementwise_view(destination),
+                dtype=cv2.CV_8U,
+            )
             return cast("NDArray[np.uint8]", result.reshape(img.shape) if out is None else out)
-        float_result = cast("NDArray[np.float32]", cv2.add(img.astype(np.float32), operand).reshape(img.shape))
+        total = cv2.add(_opencv_elementwise_view(img.astype(np.float32)), _opencv_elementwise_view(operand))
+        float_result = cast("NDArray[np.float32]", total.reshape(img.shape))
         return clip(float_result, np.uint8, out=out)
     if out is not None and not out.flags.c_contiguous:
         np.copyto(out, _add_uint8_opencv(img, value))
         return out
     destination = None if out is None else out.reshape(-1).reshape(img.shape)
-    value_cv2: Any = prepared
-    result = cv2.add(img, value_cv2, dst=destination).reshape(img.shape)
+    value_cv2: Any = _opencv_elementwise_view(prepared)
+    dst = None if destination is None else _opencv_elementwise_view(destination)
+    result = cv2.add(_opencv_elementwise_view(img), value_cv2, dst=dst).reshape(img.shape)
     return cast("NDArray[np.uint8]", result) if out is None else out
 
 
@@ -1067,16 +1077,17 @@ def _power_opencv(
         out.fill(1)
         return out
     if _is_float16_image(img):
-        result = cast("NDArray[np.float32]", cv2.pow(_cast_float_numpy(img, np.float32), exponent).reshape(img.shape))
+        working = _opencv_elementwise_view(_cast_float_numpy(img, np.float32))
+        result = cast("NDArray[np.float32]", cv2.pow(working, exponent).reshape(img.shape))
         return _cast_float_numpy(result, np.float16, out=cast("NDArray[np.float16] | None", out))
     if out is None:
-        return cast("NDArray[np.float32]", cv2.pow(img, exponent).reshape(img.shape))
+        return cast("NDArray[np.float32]", cv2.pow(_opencv_elementwise_view(img), exponent).reshape(img.shape))
     if out.flags.c_contiguous and out is not img:
-        source = img.reshape(-1) if img.flags.c_contiguous else img
+        source = img.reshape(-1) if img.flags.c_contiguous else _opencv_elementwise_view(img)
         cv2.pow(source, exponent, dst=out.reshape(-1).reshape(source.shape))
     else:
         # Allocating and copying beats OpenCV's exact-alias power kernel on the measured ARM64 route.
-        np.copyto(out, cv2.pow(img, exponent).reshape(img.shape))
+        np.copyto(out, cv2.pow(_opencv_elementwise_view(img), exponent).reshape(img.shape))
     return out
 
 

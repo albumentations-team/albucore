@@ -107,6 +107,14 @@ def get_opencv_max_channels() -> int:
     return int((cv2.MAT_TYPE_MASK + 1) // channel_stride)
 
 
+_MAX_OPENCV_CHANNELS = get_opencv_max_channels()
+
+
+def _opencv_elementwise_view(array: np.ndarray) -> np.ndarray:
+    """Flatten arrays that OpenCV cannot read with their channel axis; only for channel-independent operations."""
+    return array.reshape(-1) if array.shape[-1] > _MAX_OPENCV_CHANNELS else array
+
+
 def maybe_process_in_chunks(
     process_fn: Callable[Concatenate[np.ndarray, P], np.ndarray],
     *args: P.args,

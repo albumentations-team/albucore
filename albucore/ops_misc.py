@@ -14,8 +14,10 @@ from albucore.convert import convert_dtype
 from albucore.tensor_bridge import dispatch_tensor_image
 from albucore.utils import (
     _LINUX_X86_64,
+    _MAX_OPENCV_CHANNELS,
     MAX_OPENCV_WORKING_CHANNELS,
     get_num_channels,
+    maybe_process_in_chunks,
 )
 from albucore.utils import _MACOS_ARM64 as _IS_MACOS_ARM64
 
@@ -198,12 +200,13 @@ def median_blur(
             return _median_blur_tensor_planes(img, ksize)
         return dispatch_tensor_image(img, layout, median_blur, ksize)
 
+    if img.shape[-1] > _MAX_OPENCV_CHANNELS:
+        return maybe_process_in_chunks(median_blur, ksize=ksize)(img)
     if img.dtype == np.uint8:
         # OpenCV reads row-padded uint8 crops directly and copies other strides itself.
         return _median_blur_uint8(cast("NDArray[np.uint8]", img), ksize)
 
-    if not img.flags["C_CONTIGUOUS"]:
-        img = cast("NDArray[np.float16] | NDArray[np.float32]", np.ascontiguousarray(img))
+    img = cast("NDArray[np.float16] | NDArray[np.float32]", np.ascontiguousarray(img))
 
     result: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]
     nonnegative_result = _median_blur_float16_nonnegative(img, ksize)

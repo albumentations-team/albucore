@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from albucore.lut import apply_uint8_lut
-from albucore.utils import NUM_RGB_CHANNELS, get_opencv_max_channels
+from albucore.utils import _MAX_OPENCV_CHANNELS, NUM_RGB_CHANNELS
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 
 __all__ = ["equalize_uint8", "match_histograms_uint8"]
 
-_OPENCV_MAX_CHANNELS = get_opencv_max_channels()
 _MAX_EXACT_HISTOGRAM_PIXELS = 2**24
 _MASKED_CV_MIN_PIXELS = 4_096
 
@@ -65,7 +64,7 @@ def _equalize_cv_unmasked(img: NDArray[np.uint8]) -> NDArray[np.uint8]:
     channels = img.shape[-1]
     if channels == 1:
         return np.asarray(cv2.equalizeHist(img[..., 0]), dtype=np.uint8)[..., None]
-    if channels <= _OPENCV_MAX_CHANNELS:
+    if channels <= _MAX_OPENCV_CHANNELS:
         planes = [cv2.equalizeHist(plane) for plane in cv2.split(img)]
         return np.asarray(cv2.merge(planes), dtype=np.uint8)
 
@@ -172,7 +171,7 @@ def equalize_uint8(
 def _channel_histograms(img: NDArray[np.uint8]) -> list[NDArray[np.int64]]:
     channels = img.shape[-1]
     pixels = img if img.ndim == 3 else img.reshape(1, -1, channels)
-    if pixels.size // channels > _MAX_EXACT_HISTOGRAM_PIXELS:
+    if channels > _MAX_OPENCV_CHANNELS or pixels.size // channels > _MAX_EXACT_HISTOGRAM_PIXELS:
         return [_histogram(pixels[..., channel]) for channel in range(channels)]
     # One OpenCV call per channel reads the packed or row-strided image in place; slicing a plane first copies it.
     return [

@@ -11,12 +11,11 @@ from numpy.typing import NDArray
 from albucore._float_cast import _cast_float_numpy
 from albucore._types import ImageArrayT, TensorLayout
 from albucore.tensor_bridge import numpy_to_tensor_layout, tensor_to_numpy_channel_last
-from albucore.utils import get_num_channels, get_opencv_max_channels
+from albucore.utils import _MAX_OPENCV_CHANNELS, get_num_channels
 
 _NUMKONG_NEON = bool(nk.get_capabilities().get("neon", False))
 _NUMKONG_NEON_HALF = bool(nk.get_capabilities().get("neonhalf", False))
 _NUMKONG_HALF_BLEND_MIN_ELEMENTS = 20_480
-_MAX_OPENCV_CHANNELS = get_opencv_max_channels()
 
 
 def _blend_numkong(
@@ -108,7 +107,7 @@ def _blend_array(
         )
     if (
         img1.dtype == np.float32
-        and get_num_channels(img1) > 1
+        and 1 < get_num_channels(img1) <= _MAX_OPENCV_CHANNELS
         and (img1.ndim == 3 or (img1.flags.c_contiguous and img2.flags.c_contiguous))
     ):
         return _blend_opencv(img1, weight1, img2, weight2, out=out)
