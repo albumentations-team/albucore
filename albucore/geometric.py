@@ -1017,6 +1017,62 @@ def _remap_float16_nearest(
     return cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]", result.view(np.float16))
 
 
+# For these borders OpenCV's 1-2 channel uint8 kernels round float nearest maps half up; 3+ channels round half to even.
+_REMAP_UINT8_HALF_UP_BORDERS = {cv2.BORDER_CONSTANT, cv2.BORDER_REPLICATE}
+
+
+def _remap_two_channel_uint8_nearest(
+    img: NDArray[np.uint8],
+    fixed_map: np.ndarray,
+    border_mode: int,
+    border_value: float | tuple[float, ...] | None,
+    dst: NDArray[np.uint8] | None,
+) -> NDArray[np.uint8]:
+    """Move each two-byte pixel as one uint16, which is faster than OpenCV's two-channel fixed-point kernel."""
+    source = img if img.strides[-1] == 1 else np.ascontiguousarray(img)
+    result = np.empty((*fixed_map.shape[:2], 2), dtype=np.uint8) if dst is None else dst
+    # OpenCV pads a short border value with zeros and rounds it half to even.
+    values = 0 if border_value is None else border_value
+    fill = np.clip(np.rint((*np.ravel(values), 0.0)[:2]), 0, 255).astype(np.uint8)
+    cv2.remap(
+        source.view(np.uint16),
+        fixed_map,
+        None,
+        interpolation=cv2.INTER_NEAREST,
+        borderMode=border_mode,
+        borderValue=int(fill.view(np.uint16)[0]),
+        dst=result.view(np.uint16),
+    )
+    return result
+
+
+def _remap_float16(
+    img: NDArray[np.float16],
+    map_x: np.ndarray,
+    map_y: np.ndarray,
+    interpolation: int,
+    border_mode: int,
+    border_value: float | tuple[float, ...] | np.ndarray | None,
+    dst: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None,
+) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]:
+    nearest_result = _remap_float16_nearest(img, map_x, map_y, interpolation, border_mode, border_value, dst)
+    if nearest_result is not None:
+        return nearest_result
+    wide_result = remap(
+        _cast_float_numpy(img, np.float32),
+        map_x,
+        map_y,
+        interpolation,
+        border_mode,
+        border_value,
+    )
+    restored = _cast_float_numpy(wide_result, np.float16)
+    if dst is None:
+        return restored
+    np.copyto(dst, restored)
+    return dst
+
+
 @overload
 def remap(
     img: ArrayT,
@@ -1064,6 +1120,10 @@ def remap(
     - C exceeds OpenCV's encoded channel limit
     - C > 4 AND (interpolation in {CUBIC, LANCZOS4} OR per-channel border_value len>4)
 
+    Nearest remaps with float32 maps sample the same pixels for every channel count: where OpenCV's uint8 kernels
+    would not, maps are first converted to fixed point, which rounds half to even. OpenCV can still differ between
+    channel counts for reflect and wrap borders at coordinates beyond the int16 range.
+
     Contiguous NumPy float16 nearest remaps with the default zero border convert maps to fixed-point before using
     integer pixel views for C=1/3/9. This preserves float32 tie rounding; other float16 paths use float32 working data.
 
@@ -1101,7 +1161,7 @@ def remap(
     dst = cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None", dst)
 
     if img.dtype == np.float16:
-        nearest_result = _remap_float16_nearest(
+        return _remap_float16(
             cast("NDArray[np.float16]", img),
             map_x,
             map_y,
@@ -1110,21 +1170,6 @@ def remap(
             border_value,
             dst,
         )
-        if nearest_result is not None:
-            return nearest_result
-        result = remap(
-            _cast_float_numpy(img, np.float32),
-            map_x,
-            map_y,
-            interpolation,
-            border_mode,
-            border_value,
-        )
-        restored = _cast_float_numpy(result, np.float16)
-        if dst is not None:
-            np.copyto(dst, restored)
-            return dst
-        return restored
 
     if img.shape[-1] == 1 and dst is None:
         dst = np.empty((*map_x.shape[:2], 1), dtype=img.dtype)
@@ -1135,6 +1180,20 @@ def remap(
     needs_chunk = num_channels > MAX_OPENCV_WORKING_CHANNELS and (
         num_channels > _MAX_OPENCV_CHANNELS or interpolation in _REMAP_INTERP_NEEDS_CHUNK or border_value_cv2 is None
     )
+    if img.dtype == np.uint8 and interpolation == cv2.INTER_NEAREST and map_x.dtype == np.float32:
+        # Chunking can leave one-channel tails.
+        half_up = (num_channels == 1 or needs_chunk) and border_mode in _REMAP_UINT8_HALF_UP_BORDERS
+        if num_channels == 2 or half_up:
+            map_x, map_y = cv2.convertMaps(map_x, map_y, cv2.CV_16SC2, nninterpolation=True)
+        if num_channels == 2:
+            return _remap_two_channel_uint8_nearest(
+                cast("NDArray[np.uint8]", img),
+                map_x,
+                border_mode,
+                border_value_cv2,
+                cast("NDArray[np.uint8] | None", dst),
+            )
+
     if needs_chunk:
         if border_value_cv2 is None and border_value is not None:
             return _remap_chunked(img, map_x, map_y, interpolation, border_mode, border_value, dst=dst)
