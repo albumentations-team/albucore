@@ -392,6 +392,9 @@ def _warp_nearest_into(
         fixed_map.fill(-1)
     _warp_nearest_into(perspective, grid, matrix, dsize, flags, border_mode, outside, fixed_map)
     gather_border = cv2.BORDER_TRANSPARENT if border_mode == cv2.BORDER_TRANSPARENT else cv2.BORDER_CONSTANT
+    # remap snapshots a shared source per call, so an earlier tile could overwrite pixels a later one reads.
+    if max(dst.shape[:2]) > _MAX_REMAP_DST_SIDE and np.may_share_memory(src, dst):
+        src = src.copy()
     for top in range(0, dst.shape[0], _MAX_REMAP_DST_SIDE):
         for left in range(0, dst.shape[1], _MAX_REMAP_DST_SIDE):
             window = np.s_[top : top + _MAX_REMAP_DST_SIDE, left : left + _MAX_REMAP_DST_SIDE]

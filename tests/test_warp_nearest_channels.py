@@ -337,3 +337,15 @@ def test_numpy_scalar_border_value(operation: str, border_value: np.generic) -> 
         result = warp(image, matrix, _DSIZE, border_value=border_value)
 
     np.testing.assert_array_equal(result, 7)
+
+
+def test_tiled_nearest_warp_reads_a_source_inside_its_destination() -> None:
+    storage = np.zeros((2, 32_770, 5), dtype=np.uint8)
+    source = storage[:, :_WIDTH]
+    source[:] = np.arange(_WIDTH, dtype=np.uint8)[:, None]
+    matrix = np.array([[1, 0, -1], [0, 1, 0]], dtype=np.float32)
+
+    warp_affine(source, matrix, (32_770, 2), cv2.INTER_NEAREST, cv2.BORDER_WRAP, dst=storage)
+
+    expected = ((np.arange(32_770) + 1) % _WIDTH).astype(np.uint8)
+    np.testing.assert_array_equal(storage, np.broadcast_to(expected[:, None], storage.shape))
