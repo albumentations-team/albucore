@@ -263,7 +263,13 @@ uint8 channels as one uint16), and otherwise one warp of an int16 coordinate gri
 kernel picks other pixels. On x86 builds with IPP, affine warps with constant or replicate borders round ties up for
 every channel count; IPP stays on because uint8 warps are about twice as fast with it.
 
-One thread, Apple M4 Max, public calls at 256/512/1024, time relative to the previous channel-dependent routes:
+Measured 2026-12-10, one thread, Apple M4 Max, Python 3.11, NumPy 2.4.6, OpenCV 5.1.0, public calls on contiguous
+square inputs of side 256/512/1024 with a same-size output and the default zero constant border; affine matrix
+`[[0.96, -0.28, 20], [0.28, 0.96, -30]]`, perspective adds the row `[1e-4, 5e-5, 1]`. Each cell is the median of 7 timed
+batches of about 20 ms after 2 warmup calls, best of 3 alternating baseline (`78f8b66`) and candidate processes. The full
+tables are in [PR #313](https://github.com/albumentations-team/albucore/pull/313). To time the current routes on the
+canonical shape grid, run `uv run python benchmarks/benchmark_router_synthetic.py --with-geometric` (rows
+`warp_affine_nearest` and `warp_perspective_nearest`). Time relative to the previous channel-dependent routes:
 1/3 channels 0.98-1.05x, 2 channels 0.20-0.33x, 5 channels 0.79-1.29x, 9-128 channels 0.21-1.90x.
 
 ## NumPy float16 nearest remap

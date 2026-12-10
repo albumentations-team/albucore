@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from albucore.geometric import remap, warp_affine, warp_perspective
+from albucore.geometric import copy_make_border, remap, warp_affine, warp_perspective
 
 _HEIGHT, _WIDTH = 67, 83
 _DSIZE = (71, 59)
@@ -281,3 +281,59 @@ def test_nearest_warp_of_tiny_images(
 
     expected = _warp_each_channel(warp, image, matrix, cv2.BORDER_REPLICATE, np.zeros(channels))
     np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("dtype", _DTYPES)
+@pytest.mark.parametrize("channels", [1, 3, 5])
+@pytest.mark.parametrize("warp", [warp_affine, warp_perspective])
+def test_nearest_warp_into_column_strided_destination(
+    warp: Callable[..., np.ndarray],
+    channels: int,
+    dtype: type[np.generic],
+) -> None:
+    image = _image(dtype, channels)
+    matrix = _matrix("rotation")
+    padded = np.full((_DSIZE[1], _DSIZE[0] * 2, channels), 3, dtype=dtype)
+    destination = padded[:, ::2]
+    expected = np.full_like(destination, 3)
+    warp(image, matrix, _DSIZE, cv2.INTER_NEAREST, cv2.BORDER_TRANSPARENT, dst=expected)
+
+    result = warp(image, matrix, _DSIZE, cv2.INTER_NEAREST, cv2.BORDER_TRANSPARENT, dst=destination)
+
+    assert result is destination
+    np.testing.assert_array_equal(destination, expected)
+    np.testing.assert_array_equal(padded[:, 1::2], 3)
+
+
+@pytest.mark.parametrize("dsize", [(32_770, 2), (2, 32_770)], ids=["wide", "tall"])
+@pytest.mark.parametrize("channels", [5, 9])
+@pytest.mark.parametrize("warp", [warp_affine, warp_perspective])
+def test_nearest_warp_output_beyond_the_remap_side_limit(
+    warp: Callable[..., np.ndarray],
+    channels: int,
+    dsize: tuple[int, int],
+) -> None:
+    image = _image(np.uint8, channels)
+    matrix = np.eye(3, dtype=np.float32)
+
+    result = warp(image, matrix, dsize, cv2.INTER_NEAREST, cv2.BORDER_WRAP)
+
+    height, width = np.arange(dsize[1]) % _HEIGHT, np.arange(dsize[0]) % _WIDTH
+    np.testing.assert_array_equal(result, image[height[:, None], width])
+
+
+@pytest.mark.parametrize("border_value", [np.float32(7), np.uint8(7)])
+@pytest.mark.parametrize("operation", ["warp_affine", "warp_perspective", "remap", "copy_make_border"])
+def test_numpy_scalar_border_value(operation: str, border_value: np.generic) -> None:
+    image = _image(np.uint8, 3)
+    matrix = np.array([[1, 0, 500], [0, 1, 0], [0, 0, 1]], dtype=np.float32)
+    if operation == "copy_make_border":
+        result = copy_make_border(image, 0, 0, 4, 0, value=border_value)[:, :4]
+    elif operation == "remap":
+        outside = np.full((_DSIZE[1], _DSIZE[0]), -10, dtype=np.float32)
+        result = remap(image, outside, outside, border_value=border_value)
+    else:
+        warp = warp_affine if operation == "warp_affine" else warp_perspective
+        result = warp(image, matrix, _DSIZE, border_value=border_value)
+
+    np.testing.assert_array_equal(result, 7)

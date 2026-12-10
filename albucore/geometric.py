@@ -46,6 +46,8 @@ _RESIZE3D_NEAREST_TAKE_FLOAT_UPSCALE_PACKED_CHANNELS = 128
 # Source indices travel through a float32 ramp, which is exact only up to 2**24.
 _RESIZE3D_NEAREST_TAKE_MAX_AXIS = 1 << 24
 _RESIZE3D_DEPTH_ONE_MIN_ELEMENTS = 4_096
+# cv2.remap accepts destination sides below SHRT_MAX only.
+_MAX_REMAP_DST_SIDE = 32_766
 # remap does not support INTER_LINEAR_EXACT; only CUBIC/LANCZOS4 need chunking
 _REMAP_INTERP_NEEDS_CHUNK = {cv2.INTER_CUBIC, cv2.INTER_LANCZOS4}
 _RESIZE_TENSOR_FLOAT16_LINEAR_MIN_ELEMENTS = 16_384
@@ -198,7 +200,7 @@ def _border_value_for_cv2(
         cv2-compatible value, or None if per-channel len>4 (needs chunking).
     """
     if np.isscalar(value):
-        return (cast("float", value),) * 4
+        return (float(cast("float", value)),) * 4
     if isinstance(value, np.ndarray):
         values_flat = value.flatten()
         if len(values_flat) <= 4:
@@ -389,15 +391,19 @@ def _warp_nearest_into(
     if border_mode == cv2.BORDER_TRANSPARENT:
         fixed_map.fill(-1)
     _warp_nearest_into(perspective, grid, matrix, dsize, flags, border_mode, outside, fixed_map)
-    remap(
-        src,
-        fixed_map,
-        cast("np.ndarray", None),  # a CV_16SC2 map needs no second map
-        cv2.INTER_NEAREST,
-        cv2.BORDER_TRANSPARENT if border_mode == cv2.BORDER_TRANSPARENT else cv2.BORDER_CONSTANT,
-        fill,
-        dst=dst,
-    )
+    gather_border = cv2.BORDER_TRANSPARENT if border_mode == cv2.BORDER_TRANSPARENT else cv2.BORDER_CONSTANT
+    for top in range(0, dst.shape[0], _MAX_REMAP_DST_SIDE):
+        for left in range(0, dst.shape[1], _MAX_REMAP_DST_SIDE):
+            window = np.s_[top : top + _MAX_REMAP_DST_SIDE, left : left + _MAX_REMAP_DST_SIDE]
+            remap(
+                src,
+                fixed_map[window],
+                cast("np.ndarray", None),  # a CV_16SC2 map needs no second map
+                cv2.INTER_NEAREST,
+                gather_border,
+                fill,
+                dst=dst[window],
+            )
 
 
 def _warp_nearest_fill(
@@ -432,9 +438,10 @@ def _warp_nearest(
     channels = img.shape[-1]
     fill = _warp_nearest_fill(border_value, channels, img.dtype)
     result = np.empty((dsize[1], dsize[0], channels), dtype=img.dtype) if dst is None else dst
-    # Pixel views need adjacent channels.
+    # Pixel views need adjacent channels, and OpenCV also needs adjacent pixels in its output.
     source = img if img.strides[-1] == img.itemsize else np.ascontiguousarray(img)
-    target = result if result.strides[-1] == result.itemsize else np.ascontiguousarray(result)
+    dense = result.strides[1:] == (channels * result.itemsize, result.itemsize)
+    target = result if dense else np.ascontiguousarray(result)
     if img.dtype == np.float16:
         _warp_nearest_into(
             perspective,

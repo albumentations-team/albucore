@@ -10,7 +10,7 @@ The HWC grid intentionally uses non-square sizes so height/width swaps are visib
 
 Optional ``--with-geometric`` also times ``copy_make_border``, ``gaussian_blur3d``, ``pad3d``, ``remap``, ``remap3d``,
 ``remap_nearest``, ``resize``, ``resize3d``, ``warp_affine``, ``warp_affine3d``,
-``warp_perspective``, and ``warp_perspective_nearest``.
+``warp_affine_nearest``, ``warp_perspective``, and ``warp_perspective_nearest``.
 
 On macOS ARM64, the script requires NumKong's native NEON probe to succeed. Use ``--allow-restricted-isa`` only for a
 diagnostic run in an environment that blocks ``sysctl``.
@@ -80,6 +80,7 @@ def _api_name(workload: str) -> str:
 
 _GEOMETRIC_API_ALIASES = {
     "remap_nearest": "remap",
+    "warp_affine_nearest": "warp_affine",
     "warp_perspective_nearest": "warp_perspective",
 }
 
@@ -342,6 +343,15 @@ def _registry_geometric() -> list[tuple[str, Callable[[Any, np.ndarray], Callabl
 
         return thunk
 
+    def waff_nearest(alb: Any, img: np.ndarray) -> Callable[[], object]:
+        h, w = img.shape[-3], img.shape[-2]
+        m = np.array([[0.96, -0.28, 20.0], [0.28, 0.96, -30.0]], dtype=np.float32)
+
+        def thunk() -> None:
+            alb.warp_affine(img, m, (w, h), flags=cv2.INTER_NEAREST)
+
+        return thunk
+
     def waff3(alb: Any, img: np.ndarray) -> Callable[[], object]:
         depth = 5
         height, width = img.shape[-3], img.shape[-2]
@@ -418,6 +428,7 @@ def _registry_geometric() -> list[tuple[str, Callable[[Any, np.ndarray], Callabl
         ("resize", rsz),
         ("resize3d", rsz3),
         ("warp_affine", waff),
+        ("warp_affine_nearest", waff_nearest),
         ("warp_affine3d", waff3),
         ("remap3d", rmp3),
         ("warp_perspective", wper),
