@@ -45,6 +45,7 @@ MAX_VALUES_BY_DTYPE: dict[np.dtype | type, float] = {
 }
 
 _MACOS_ARM64 = sys.platform == "darwin" and platform.machine() == "arm64"
+_ARM64 = platform.machine().lower() in {"arm64", "aarch64"}
 _LINUX_X86_64 = sys.platform == "linux" and platform.machine() == "x86_64"
 
 # Element-count windows (inclusive) where ``torch.clamp`` beats the NumPy/OpenCV clip route, per platform and dtype.
@@ -144,24 +145,28 @@ def maybe_process_in_chunks(
             # dst shape = full image, not chunk shape — strip before passing to cv2
             chunk_kwargs = {k: v for k, v in all_kwargs.items() if k != "dst"}
             out: np.ndarray | None = all_kwargs.get("dst")
+            # Transparent borders leave destination pixels in place, so each call starts from its part of dst.
+            keep_dst = out is not None and all_kwargs.get("borderMode") == cv2.BORDER_TRANSPARENT
+
+            def run(start: int, stop: int) -> np.ndarray:
+                part_kwargs = dict(chunk_kwargs)
+                if keep_dst:
+                    part_kwargs["dst"] = np.ascontiguousarray(cast("np.ndarray", out)[:, :, start:stop])
+                chunk = process_fn(img[:, :, start:stop], *all_args, **part_kwargs)
+                return np.expand_dims(chunk, -1) if chunk.ndim == 2 else chunk
+
             offset = 0
             for index in range(0, num_channels, 4):
                 if num_channels - index == 2:
                     # Many OpenCV functions cannot work with 2-channel images
                     for i in range(2):
-                        chunk = img[:, :, index + i : index + i + 1]
-                        chunk = process_fn(chunk, *all_args, **chunk_kwargs)
-                        if chunk.ndim == 2:
-                            chunk = np.expand_dims(chunk, -1)
+                        chunk = run(index + i, index + i + 1)
                         if out is None:
                             out = np.empty((*chunk.shape[:2], num_channels), dtype=img.dtype)
                         out[:, :, offset : offset + 1] = chunk
                         offset += 1
                 else:
-                    chunk = img[:, :, index : index + 4]
-                    chunk = process_fn(chunk, *all_args, **chunk_kwargs)
-                    if chunk.ndim == 2:
-                        chunk = np.expand_dims(chunk, -1)
+                    chunk = run(index, min(index + 4, num_channels))
                     if out is None:
                         out = np.empty((*chunk.shape[:2], num_channels), dtype=img.dtype)
                     n = chunk.shape[-1]

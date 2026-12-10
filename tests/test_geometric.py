@@ -703,6 +703,7 @@ def test_float16_nearest_warp_perspective_uses_integer_pixel_copy(
     monkeypatch.setattr(cv2, "warpPerspective", record_warp)
     result = warp_perspective(image, matrix, dsize, flags=cv2.INTER_NEAREST)
 
+    # Nine channels warp an int16 (x, y) coordinate grid through a byte view.
     expected_src_dtype = np.uint8 if channels == 9 else np.uint16
     assert input_dtypes == [np.dtype(expected_src_dtype)]
     assert result.shape == (dsize[1], dsize[0], channels)
@@ -712,82 +713,6 @@ def test_float16_nearest_warp_perspective_uses_integer_pixel_copy(
     np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
     np.testing.assert_array_equal(np.isposinf(result), np.isposinf(expected))
     np.testing.assert_array_equal(np.isneginf(result), np.isneginf(expected))
-
-
-def test_float16_nearest_warp_perspective_nonzero_border_uses_float32_path(
-    rng: np.random.Generator,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    image = rng.uniform(-2, 2, (32, 48, 3)).astype(np.float16)
-    matrix = np.array([[1.0, 0.0, 1.5], [0.0, 1.0, -2.25], [0.0, 0.0, 1.0]], dtype=np.float32)
-    dsize = (48, 32)
-    expected = warp_perspective(
-        image.astype(np.float32),
-        matrix,
-        dsize,
-        flags=cv2.INTER_NEAREST,
-        border_value=0.25,
-    ).astype(np.float16)
-
-    warp_cv = cv2.warpPerspective
-    input_dtypes: list[np.dtype] = []
-
-    def record_warp(src: np.ndarray, *args: object, **kwargs: object) -> np.ndarray:
-        input_dtypes.append(src.dtype)
-        return warp_cv(src, *args, **kwargs)
-
-    monkeypatch.setattr(cv2, "warpPerspective", record_warp)
-    result = warp_perspective(image, matrix, dsize, flags=cv2.INTER_NEAREST, border_value=0.25)
-
-    assert input_dtypes == [np.dtype(np.float32)]
-    np.testing.assert_array_equal(result.view(np.uint16), expected.view(np.uint16))
-
-
-def test_float16_nearest_warp_perspective_noncontiguous_image_uses_float32_path(
-    rng: np.random.Generator,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = rng.uniform(-2, 2, (32, 96, 3)).astype(np.float16)
-    image = source[:, ::2]
-    matrix = np.array([[0.97, 0.0, 0.25], [0.0, 0.93, -0.5], [0.0, 0.0, 1.0]], dtype=np.float32)
-    dsize = (48, 32)
-    expected = warp_perspective(image.astype(np.float32), matrix, dsize, flags=cv2.INTER_NEAREST).astype(np.float16)
-
-    warp_cv = cv2.warpPerspective
-    input_dtypes: list[np.dtype] = []
-
-    def record_warp(src: np.ndarray, *args: object, **kwargs: object) -> np.ndarray:
-        input_dtypes.append(src.dtype)
-        return warp_cv(src, *args, **kwargs)
-
-    monkeypatch.setattr(cv2, "warpPerspective", record_warp)
-    result = warp_perspective(image, matrix, dsize, flags=cv2.INTER_NEAREST)
-
-    assert input_dtypes == [np.dtype(np.float32)]
-    np.testing.assert_array_equal(result.view(np.uint16), expected.view(np.uint16))
-
-
-def test_float16_nearest_warp_perspective_float64_matrix_uses_float32_path(
-    rng: np.random.Generator,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    image = rng.uniform(-2, 2, (32, 48, 3)).astype(np.float16)
-    matrix = np.array([[0.97, 0.02, 1.25], [-0.03, 0.93, -1.75], [1e-4, -2e-4, 1.0]], dtype=np.float64)
-    dsize = (48, 32)
-    expected = warp_perspective(image.astype(np.float32), matrix, dsize, flags=cv2.INTER_NEAREST).astype(np.float16)
-
-    warp_cv = cv2.warpPerspective
-    input_dtypes: list[np.dtype] = []
-
-    def record_warp(src: np.ndarray, *args: object, **kwargs: object) -> np.ndarray:
-        input_dtypes.append(src.dtype)
-        return warp_cv(src, *args, **kwargs)
-
-    monkeypatch.setattr(cv2, "warpPerspective", record_warp)
-    result = warp_perspective(image, matrix, dsize, flags=cv2.INTER_NEAREST)
-
-    assert input_dtypes == [np.dtype(np.float32)]
-    np.testing.assert_array_equal(result.view(np.uint16), expected.view(np.uint16))
 
 
 def test_warp_perspective_per_channel_border_value(rng: np.random.Generator) -> None:
@@ -1284,6 +1209,7 @@ def test_float16_nearest_warp_affine_uses_uint16_pixel_copy(
     monkeypatch.setattr(cv2, "warpAffine", record_warp)
     result = warp_affine(image, matrix, dsize, flags=cv2.INTER_NEAREST)
 
+    # Nine channels warp an int16 (x, y) coordinate grid through a byte view.
     expected_backend_dtype = np.uint8 if channels == 9 else np.uint16
     assert input_dtypes == [np.dtype(expected_backend_dtype)]
     assert result.shape == image.shape
@@ -1293,60 +1219,6 @@ def test_float16_nearest_warp_affine_uses_uint16_pixel_copy(
     np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
     np.testing.assert_array_equal(np.isposinf(result), np.isposinf(expected))
     np.testing.assert_array_equal(np.isneginf(result), np.isneginf(expected))
-
-
-def test_float16_nearest_warp_affine_nonzero_border_uses_float32_path(
-    rng: np.random.Generator,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    image = rng.uniform(-2, 2, size=(64, 80, 3)).astype(np.float16)
-    matrix = np.array([[1.0, 0.0, 3.5], [0.0, 1.0, -2.25]], dtype=np.float32)
-    dsize = (80, 64)
-    border_value = 0.25
-    with np.errstate(over="ignore", invalid="ignore"):
-        expected = warp_affine(
-            image.astype(np.float32),
-            matrix,
-            dsize,
-            flags=cv2.INTER_NEAREST,
-            border_value=border_value,
-        ).astype(np.float16)
-
-    warp_cv = cv2.warpAffine
-    input_dtypes: list[np.dtype] = []
-
-    def record_warp(src: np.ndarray, *args: object, **kwargs: object) -> np.ndarray:
-        input_dtypes.append(src.dtype)
-        return warp_cv(src, *args, **kwargs)
-
-    monkeypatch.setattr(cv2, "warpAffine", record_warp)
-    result = warp_affine(image, matrix, dsize, flags=cv2.INTER_NEAREST, border_value=border_value)
-
-    assert input_dtypes == [np.dtype(np.float32)]
-    np.testing.assert_array_equal(result.view(np.uint16), expected.view(np.uint16))
-
-
-def test_float16_nearest_warp_affine_noncontiguous_input_uses_float32_path(
-    rng: np.random.Generator,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = rng.uniform(-2, 2, size=(64, 80, 3)).astype(np.float16)
-    image = source[:, ::2, :]
-    matrix = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
-    dsize = (40, 64)
-    expected = warp_affine(image.astype(np.float32), matrix, dsize, flags=cv2.INTER_NEAREST).astype(np.float16)
-    warp_cv = cv2.warpAffine
-    input_dtypes: list[np.dtype] = []
-
-    def record_warp(src: np.ndarray, *args: object, **kwargs: object) -> np.ndarray:
-        input_dtypes.append(src.dtype)
-        return warp_cv(src, *args, **kwargs)
-
-    monkeypatch.setattr(cv2, "warpAffine", record_warp)
-    result = warp_affine(image, matrix, dsize, flags=cv2.INTER_NEAREST)
-
-    assert input_dtypes == [np.dtype(np.float32)]
-    np.testing.assert_array_equal(result.view(np.uint16), expected.view(np.uint16))
 
 
 @pytest.mark.parametrize(

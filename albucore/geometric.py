@@ -28,6 +28,7 @@ from albucore.tensor_bridge import (
     tensor_to_numpy_channel_last,
 )
 from albucore.utils import (
+    _ARM64,
     _LINUX_X86_64,
     _MACOS_ARM64,
     _MAX_OPENCV_CHANNELS,
@@ -45,6 +46,8 @@ _RESIZE3D_NEAREST_TAKE_FLOAT_UPSCALE_PACKED_CHANNELS = 128
 # Source indices travel through a float32 ramp, which is exact only up to 2**24.
 _RESIZE3D_NEAREST_TAKE_MAX_AXIS = 1 << 24
 _RESIZE3D_DEPTH_ONE_MIN_ELEMENTS = 4_096
+# cv2.remap accepts destination sides below SHRT_MAX only.
+_MAX_REMAP_DST_SIDE = 32_766
 # remap does not support INTER_LINEAR_EXACT; only CUBIC/LANCZOS4 need chunking
 _REMAP_INTERP_NEEDS_CHUNK = {cv2.INTER_CUBIC, cv2.INTER_LANCZOS4}
 _RESIZE_TENSOR_FLOAT16_LINEAR_MIN_ELEMENTS = 16_384
@@ -196,8 +199,8 @@ def _border_value_for_cv2(
     Returns:
         cv2-compatible value, or None if per-channel len>4 (needs chunking).
     """
-    if isinstance(value, (int, float)):
-        return (value,) * 4
+    if np.isscalar(value):
+        return (float(cast("float", value)),) * 4
     if isinstance(value, np.ndarray):
         values_flat = value.flatten()
         if len(values_flat) <= 4:
@@ -212,6 +215,13 @@ def _border_value_for_cv2(
             return (value[0],) * 4
         return None
     return None
+
+
+def _border_value_for_chunks(value: object, border_mode: int) -> float | tuple[float, ...] | None:
+    """Like ``_border_value_for_cv2``, but transparent borders never read the value, so they never split channels."""
+    if value is None or border_mode == cv2.BORDER_TRANSPARENT:
+        return 0
+    return _border_value_for_cv2(value)
 
 
 def _apply_in_chunks(
@@ -282,6 +292,177 @@ def _warp_affine_chunked(
     )
 
 
+def _convert_border_values(values: object, dtype: np.dtype) -> np.ndarray:
+    """Convert per-channel border values to the image dtype the way OpenCV does."""
+    channel_values = np.asarray(values, dtype=np.float64).reshape(-1)
+    if dtype == np.uint8:
+        return np.clip(np.rint(channel_values), 0, 255).astype(np.uint8)
+    # OpenCV converts the double value to float32 first, so float16 rounds twice.
+    with np.errstate(over="ignore"):
+        return channel_values.astype(np.float32).astype(dtype)
+
+
+def _warp_nearest_view_dtype(dtype: np.dtype, channels: int) -> np.dtype | None:
+    """Return the dtype whose 1, 3 or 4 channel view holds one whole pixel, if any.
+
+    OpenCV warps those channel counts with one coordinate rule (float32 coordinates, half to even) and other counts
+    with a fixed-point rule that picks different pixels.
+    """
+    if channels in (1, 3, 4):
+        return dtype
+    pixel_bytes = channels * dtype.itemsize
+    if pixel_bytes in (2, 6, 8):
+        return np.dtype(np.uint16)
+    if pixel_bytes == 4:
+        return np.dtype(np.uint8)
+    return None
+
+
+def _warp_nearest_kernel(
+    perspective: bool,
+    src: np.ndarray,
+    matrix: np.ndarray,
+    dsize: tuple[int, int],
+    flags: int,
+    border_mode: int,
+    border_value: list[float],
+    dst: np.ndarray,
+) -> None:
+    """Write one nearest warp of a 1, 3 or 4 channel image into ``dst``."""
+    warp = cv2.warpPerspective if perspective else cv2.warpAffine
+    options = {"flags": flags, "borderMode": border_mode, "borderValue": border_value}
+    if perspective and _ARM64 and src.dtype == np.uint8 and src.shape[-1] == 1:
+        # The ARM HAL kernel for this type picks other pixels; uint16 uses OpenCV's kernel and is faster.
+        wide = dst.astype(np.uint16)
+        warp(src.astype(np.uint16), matrix, dsize, dst=wide, **options)
+        np.copyto(dst, wide, casting="unsafe")
+        return
+    # OpenCV #30966: IPP rounds FP32 single-channel nearest perspective ties differently.
+    if (
+        perspective
+        and src.dtype == np.float32
+        and src.shape[-1] == 1
+        and border_mode in (cv2.BORDER_CONSTANT, cv2.BORDER_REPLICATE)
+        and cv2.ipp.useIPP()
+    ):
+        # OpenCV 5.1 stores this flag in thread-local storage.
+        cv2.ipp.setUseIPP(False)
+        try:
+            warp(src, matrix, dsize, dst=dst, **options)
+        finally:
+            cv2.ipp.setUseIPP(True)
+        return
+    warp(src, matrix, dsize, dst=dst, **options)
+
+
+def _warp_nearest_into(
+    perspective: bool,
+    src: np.ndarray,
+    matrix: np.ndarray,
+    dsize: tuple[int, int],
+    flags: int,
+    border_mode: int,
+    fill: np.ndarray,
+    dst: np.ndarray,
+) -> None:
+    channels = src.shape[-1]
+    view_dtype = _warp_nearest_view_dtype(src.dtype, channels)
+    if view_dtype is not None:
+        _warp_nearest_kernel(
+            perspective,
+            src.view(view_dtype),
+            matrix,
+            dsize,
+            flags,
+            border_mode,
+            fill.view(view_dtype).tolist(),
+            dst.view(view_dtype),
+        )
+        return
+
+    # Warp the source coordinates themselves, then gather every channel with one integer-map remap.
+    # One int32 per pixel holds (x, y) as two int16 values on the little-endian platforms OpenCV wheels support.
+    height, width = src.shape[:2]
+    packed = np.arange(height, dtype=np.int32)[:, None] << 16 | np.arange(width, dtype=np.int32)
+    grid = packed.view(np.int16).reshape(height, width, 2)
+    # -1 marks destination pixels that fall outside the source.
+    outside = np.full(2, -1, dtype=np.int16)
+    fixed_map = np.empty((*dst.shape[:2], 2), dtype=np.int16)
+    if border_mode == cv2.BORDER_TRANSPARENT:
+        fixed_map.fill(-1)
+    _warp_nearest_into(perspective, grid, matrix, dsize, flags, border_mode, outside, fixed_map)
+    gather_border = cv2.BORDER_TRANSPARENT if border_mode == cv2.BORDER_TRANSPARENT else cv2.BORDER_CONSTANT
+    # remap snapshots a shared source per call, so an earlier tile could overwrite pixels a later one reads.
+    if max(dst.shape[:2]) > _MAX_REMAP_DST_SIDE and np.may_share_memory(src, dst):
+        src = src.copy()
+    for top in range(0, dst.shape[0], _MAX_REMAP_DST_SIDE):
+        for left in range(0, dst.shape[1], _MAX_REMAP_DST_SIDE):
+            window = np.s_[top : top + _MAX_REMAP_DST_SIDE, left : left + _MAX_REMAP_DST_SIDE]
+            remap(
+                src,
+                fixed_map[window],
+                cast("np.ndarray", None),  # a CV_16SC2 map needs no second map
+                cv2.INTER_NEAREST,
+                gather_border,
+                fill,
+                dst=dst[window],
+            )
+
+
+def _warp_nearest_fill(
+    border_value: float | tuple[float, ...] | np.ndarray | None,
+    channels: int,
+    dtype: np.dtype,
+) -> np.ndarray:
+    """Expand a border value to one value per channel in the image dtype."""
+    if border_value is None:
+        return np.zeros(channels, dtype=dtype)
+    value = _border_value_for_cv2(border_value)
+    # OpenCV pads a short value to four with zeros and repeats those four; longer vectors are per channel.
+    values = (
+        np.ravel(border_value)[:channels] if value is None else np.resize((*np.ravel(value), 0, 0, 0)[:4], channels)
+    )
+    return _convert_border_values(values, dtype)
+
+
+def _warp_nearest(
+    perspective: bool,
+    img: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32],
+    matrix: np.ndarray,
+    dsize: tuple[int, int],
+    flags: int,
+    border_mode: int,
+    border_value: float | tuple[float, ...] | np.ndarray | None,
+    dst: np.ndarray | None,
+) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]:
+    """Nearest warp that picks the same source pixels for every channel count and dtype."""
+    if dsize[0] <= 0 or dsize[1] <= 0:
+        dsize = (img.shape[1], img.shape[0])
+    channels = img.shape[-1]
+    fill = _warp_nearest_fill(border_value, channels, img.dtype)
+    result = np.empty((dsize[1], dsize[0], channels), dtype=img.dtype) if dst is None else dst
+    # Pixel views need adjacent channels, and OpenCV also needs adjacent pixels in its output.
+    source = img if img.strides[-1] == img.itemsize else np.ascontiguousarray(img)
+    dense = result.strides[1:] == (channels * result.itemsize, result.itemsize)
+    target = result if dense else np.ascontiguousarray(result)
+    if img.dtype == np.float16:
+        _warp_nearest_into(
+            perspective,
+            source.view(np.uint16),
+            matrix,
+            dsize,
+            flags,
+            border_mode,
+            fill.view(np.uint16),
+            target.view(np.uint16),
+        )
+    else:
+        _warp_nearest_into(perspective, source, matrix, dsize, flags, border_mode, fill, target)
+    if target is not result:
+        np.copyto(result, target)
+    return result
+
+
 def _float16_nearest_integer_source(img: NDArray[np.float16]) -> np.ndarray | None:
     channels = img.shape[-1]
     if channels == 9 and channels * 2 <= _MAX_OPENCV_CHANNELS:
@@ -289,43 +470,6 @@ def _float16_nearest_integer_source(img: NDArray[np.float16]) -> np.ndarray | No
     if channels in (1, 3) and channels <= _MAX_OPENCV_CHANNELS:
         return img.view(np.uint16)
     return None
-
-
-def _warp_affine_float16_nearest(
-    img: NDArray[np.float16],
-    m: np.ndarray,
-    dsize: tuple[int, int],
-    flags: int,
-    border_mode: int,
-    border_value: float | tuple[float, ...] | np.ndarray | None,
-    dst: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None,
-) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None:
-    if (
-        not img.flags.c_contiguous
-        or flags != cv2.INTER_NEAREST
-        or border_mode != cv2.BORDER_CONSTANT
-        or border_value is not None
-        or dst is not None
-        or dsize[0] <= 0
-        or dsize[1] <= 0
-    ):
-        return None
-
-    source = _float16_nearest_integer_source(img)
-    if source is None:
-        return None
-    matrix = np.asarray(m[:2, :], dtype=np.float32)
-    destination = np.empty((dsize[1], dsize[0], source.shape[-1]), dtype=source.dtype)
-    result = cv2.warpAffine(
-        source,
-        matrix,
-        dsize,
-        flags=flags,
-        borderMode=border_mode,
-        borderValue=0,
-        dst=destination,
-    )
-    return cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]", result.view(np.float16))
 
 
 def _warp_affine_float16(
@@ -337,17 +481,8 @@ def _warp_affine_float16(
     border_value: float | tuple[float, ...] | np.ndarray | None,
     dst: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None,
 ) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]:
-    result = _warp_affine_float16_nearest(img, m, dsize, flags, border_mode, border_value, dst)
-    if result is None:
-        wide_result = warp_affine(
-            _cast_float_numpy(img, np.float32),
-            m,
-            dsize,
-            flags,
-            border_mode,
-            border_value,
-        )
-        result = _cast_float_numpy(wide_result, np.float16)
+    wide_result = warp_affine(_cast_float_numpy(img, np.float32), m, dsize, flags, border_mode, border_value)
+    result = _cast_float_numpy(wide_result, np.float16)
     if dst is None:
         return result
     np.copyto(dst, result)
@@ -397,8 +532,14 @@ def warp_affine(
 
     Accepts 2x3 or 3x3 affine matrix (3x3 uses first two rows).
 
-    OpenCV warpAffine accepts >4 channels up to its encoded channel limit when:
-    - Interpolation is INTER_NEAREST, INTER_LINEAR, or INTER_AREA
+    Nearest warps pick the same source pixels for every channel count and dtype: float32 coordinates rounded half to
+    even, as nearest ``remap`` does. OpenCV applies that rule to 1, 3 and 4 channel images only, so other pixel sizes
+    are warped through such a view or, where none exists, through a warped coordinate grid.
+    On x86 builds with IPP, affine warps with constant or replicate borders round ties up instead, again for every
+    channel count and dtype; IPP is kept there because it is up to twice as fast.
+
+    For other interpolations OpenCV warpAffine accepts >4 channels up to its encoded channel limit when:
+    - Interpolation is INTER_LINEAR or INTER_AREA
     - border_value is scalar or len <= 4
 
     We chunk when:
@@ -407,8 +548,7 @@ def warp_affine(
     - border_value_cv2 is None: per-channel border_value len>4 → _warp_affine_chunked
     - border_value_cv2 is not None: uniform border_value → maybe_process_in_chunks
 
-    Contiguous float16 nearest calls with the default zero constant border use bit-preserving integer views: CV_16U
-    for C=1/3 and a CV_8U byte view for C=9. Other float16 controls and interpolation modes use the float32 path.
+    Float16 nearest warps copy pixels through integer views; other float16 interpolations use the float32 path.
 
     Args:
         img: (H, W, C) image. uint8, float16, or float32.
@@ -440,15 +580,18 @@ def warp_affine(
         return dst if isinstance(dst, torch.Tensor) else result
 
     dst = cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None", dst)
+    nearest = flags & cv2.INTER_MAX == cv2.INTER_NEAREST
 
-    if img.dtype == np.float16:
+    if img.dtype == np.float16 and not nearest:
         return _warp_affine_float16(cast("NDArray[np.float16]", img), m, dsize, flags, border_mode, border_value, dst)
 
     m = np.asarray(m[:2, :], dtype=np.float32)
+    if nearest:
+        return _warp_nearest(False, img, m, dsize, flags, border_mode, border_value, dst)
     num_channels = get_num_channels(img)
     if num_channels == 1 and dst is None and dsize[0] > 0 and dsize[1] > 0:
         dst = np.empty((dsize[1], dsize[0], num_channels), dtype=img.dtype)
-    border_value_cv2 = _border_value_for_cv2(border_value) if border_value is not None else 0
+    border_value_cv2 = _border_value_for_chunks(border_value, border_mode)
 
     needs_chunk = num_channels > MAX_OPENCV_WORKING_CHANNELS and (
         num_channels > _MAX_OPENCV_CHANNELS or flags in _INTERP_NEEDS_CHUNK or border_value_cv2 is None
@@ -502,70 +645,6 @@ def _warp_perspective_chunked(
     )
 
 
-def _warp_perspective_fp32_nearest_without_ipp(
-    img: np.ndarray,
-    matrix: np.ndarray,
-    dsize: tuple[int, int],
-    flags: int,
-    border_mode: int,
-    border_value_cv2: float | tuple[float, ...] | None,
-    dst: np.ndarray | None,
-) -> NDArray[np.float32]:
-    # OpenCV 5.1 stores this flag in thread-local storage.
-    cv2.ipp.setUseIPP(False)
-    try:
-        result = cv2.warpPerspective(
-            img,
-            matrix,
-            dsize,
-            flags=flags,
-            borderMode=border_mode,
-            borderValue=border_value_cv2 or 0,
-            dst=dst,
-        )
-        return cast("NDArray[np.float32]", result[..., None] if dst is None else result)
-    finally:
-        cv2.ipp.setUseIPP(True)
-
-
-def _warp_perspective_float16_nearest(
-    img: NDArray[np.float16],
-    m: np.ndarray,
-    dsize: tuple[int, int],
-    flags: int,
-    border_mode: int,
-    border_value: float | tuple[float, ...] | np.ndarray | None,
-    dst: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None,
-) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None:
-    if (
-        not img.flags.c_contiguous
-        or m.dtype != np.float32
-        or flags != cv2.INTER_NEAREST
-        or border_mode != cv2.BORDER_CONSTANT
-        or border_value is not None
-        or dst is not None
-        or dsize[0] <= 0
-        or dsize[1] <= 0
-    ):
-        return None
-
-    source = _float16_nearest_integer_source(img)
-    if source is None:
-        return None
-
-    destination = np.empty((dsize[1], dsize[0], source.shape[-1]), dtype=source.dtype)
-    result = cv2.warpPerspective(
-        source,
-        m,
-        dsize,
-        flags=flags,
-        borderMode=border_mode,
-        borderValue=0,
-        dst=destination,
-    )
-    return cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]", result.view(np.float16))
-
-
 @overload
 def warp_perspective(
     img: ArrayT,
@@ -607,8 +686,10 @@ def warp_perspective(
 ) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | torch.Tensor:
     """Perspective warp. Drop-in for cv2.warpPerspective with multi-channel support.
 
-    OpenCV warpPerspective accepts >4 channels up to its encoded channel limit when:
-    - Interpolation is INTER_NEAREST, INTER_LINEAR, or INTER_AREA
+    Nearest warps pick the same source pixels for every channel count and dtype; see ``warp_affine``.
+
+    For other interpolations OpenCV warpPerspective accepts >4 channels up to its encoded channel limit when:
+    - Interpolation is INTER_LINEAR or INTER_AREA
     - border_value is scalar or len <= 4
 
     We chunk when:
@@ -617,8 +698,7 @@ def warp_perspective(
     - border_value_cv2 is None: per-channel border_value len>4 → _warp_perspective_chunked
     - border_value_cv2 is not None: uniform border_value → maybe_process_in_chunks
 
-    Contiguous NumPy float16 nearest calls with a float32 matrix and the default zero constant border use a
-    bit-preserving integer view for C=1/3/9. Other float16 controls and interpolation modes use the float32 path.
+    Float16 nearest warps copy pixels through integer views; other float16 interpolations use the float32 path.
 
     Args:
         img: (H, W, C) image. uint8, float16, or float32.
@@ -634,33 +714,6 @@ def warp_perspective(
         Warped image, shape (dsize[1], dsize[0], C).
     """
     result: np.ndarray | torch.Tensor
-    if img.dtype == np.float16:
-        dst = cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None", dst)
-        nearest_result = _warp_perspective_float16_nearest(
-            cast("NDArray[np.float16]", img),
-            m,
-            dsize,
-            flags,
-            border_mode,
-            border_value,
-            dst,
-        )
-        if nearest_result is not None:
-            return nearest_result
-        result = warp_perspective(
-            _cast_float_numpy(img, np.float32),
-            m,
-            dsize,
-            flags,
-            border_mode,
-            border_value,
-        )
-        restored = _cast_float_numpy(result, np.float16)
-        if dst is not None:
-            np.copyto(dst, restored)
-            return dst
-        return restored
-
     if isinstance(img, torch.Tensor):
         matrix = tensor_operand_to_numpy(m, layout)
         dst_view = tensor_to_numpy_channel_last(dst, layout) if isinstance(dst, torch.Tensor) else dst
@@ -679,21 +732,29 @@ def warp_perspective(
 
     dst = cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None", dst)
 
+    if flags & cv2.INTER_MAX == cv2.INTER_NEAREST:
+        return _warp_nearest(True, img, m, dsize, flags, border_mode, border_value, dst)
+
+    if img.dtype == np.float16:
+        wide_result = warp_perspective(
+            _cast_float_numpy(img, np.float32),
+            m,
+            dsize,
+            flags,
+            border_mode,
+            border_value,
+        )
+        restored = _cast_float_numpy(wide_result, np.float16)
+        if dst is None:
+            return restored
+        np.copyto(dst, restored)
+        return dst
+
     if img.shape[-1] == 1 and dst is None and dsize[0] > 0 and dsize[1] > 0:
         dst = np.empty((dsize[1], dsize[0], 1), dtype=img.dtype)
 
     num_channels = get_num_channels(img)
-    border_value_cv2 = _border_value_for_cv2(border_value) if border_value is not None else 0
-
-    # OpenCV #30966: IPP rounds FP32 single-channel nearest ties differently.
-    if (
-        num_channels == 1
-        and img.dtype == np.float32
-        and flags & cv2.INTER_MAX == cv2.INTER_NEAREST
-        and border_mode in (cv2.BORDER_CONSTANT, cv2.BORDER_REPLICATE)
-        and cv2.ipp.useIPP()
-    ):
-        return _warp_perspective_fp32_nearest_without_ipp(img, m, dsize, flags, border_mode, border_value_cv2, dst)
+    border_value_cv2 = _border_value_for_chunks(border_value, border_mode)
 
     needs_chunk = num_channels > MAX_OPENCV_WORKING_CHANNELS and (
         num_channels > _MAX_OPENCV_CHANNELS or flags in _INTERP_NEEDS_CHUNK or border_value_cv2 is None
@@ -736,13 +797,7 @@ def _copy_make_border_constant_channels(
     dst: np.ndarray | None,
 ) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]:
     """Fill per-channel constant borders with NumPy, matching OpenCV's value conversion."""
-    channel_values = np.asarray(value, dtype=np.float64).reshape(-1)
-    if img.dtype == np.uint8:
-        fill = np.clip(np.rint(channel_values), 0, 255).astype(np.uint8)
-    else:
-        # OpenCV converts the double value to float32 first, so float16 rounds twice.
-        with np.errstate(over="ignore"):
-            fill = channel_values.astype(np.float32).astype(img.dtype)
+    fill = _convert_border_values(value, img.dtype)
     height, width = img.shape[:2]
     shape = (height + top + bottom, width + left + right, img.shape[-1])
     result = np.empty(shape, dtype=img.dtype) if dst is None else dst
@@ -1160,6 +1215,10 @@ def remap(
 
     dst = cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None", dst)
 
+    # OpenCV reads two maps that share memory as one interleaved map, past the end of the buffer.
+    if map_y is not None and map_x.ctypes.data == map_y.ctypes.data:
+        map_y = map_y.copy()
+
     if img.dtype == np.float16:
         return _remap_float16(
             cast("NDArray[np.float16]", img),
@@ -1175,7 +1234,7 @@ def remap(
         dst = np.empty((*map_x.shape[:2], 1), dtype=img.dtype)
 
     num_channels = get_num_channels(img)
-    border_value_cv2 = _border_value_for_cv2(border_value) if border_value is not None else 0
+    border_value_cv2 = _border_value_for_chunks(border_value, border_mode)
 
     needs_chunk = num_channels > MAX_OPENCV_WORKING_CHANNELS and (
         num_channels > _MAX_OPENCV_CHANNELS or interpolation in _REMAP_INTERP_NEEDS_CHUNK or border_value_cv2 is None
