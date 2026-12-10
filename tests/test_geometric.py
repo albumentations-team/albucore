@@ -703,6 +703,7 @@ def test_float16_nearest_warp_perspective_uses_integer_pixel_copy(
     monkeypatch.setattr(cv2, "warpPerspective", record_warp)
     result = warp_perspective(image, matrix, dsize, flags=cv2.INTER_NEAREST)
 
+    # Nine channels warp an int16 (x, y) coordinate grid through a byte view.
     expected_src_dtype = np.uint8 if channels == 9 else np.uint16
     assert input_dtypes == [np.dtype(expected_src_dtype)]
     assert result.shape == (dsize[1], dsize[0], channels)
@@ -1208,6 +1209,7 @@ def test_float16_nearest_warp_affine_uses_uint16_pixel_copy(
     monkeypatch.setattr(cv2, "warpAffine", record_warp)
     result = warp_affine(image, matrix, dsize, flags=cv2.INTER_NEAREST)
 
+    # Nine channels warp an int16 (x, y) coordinate grid through a byte view.
     expected_backend_dtype = np.uint8 if channels == 9 else np.uint16
     assert input_dtypes == [np.dtype(expected_backend_dtype)]
     assert result.shape == image.shape
