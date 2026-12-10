@@ -27,6 +27,8 @@ Speedups are single-thread public calls, macOS M4 Max / GCP Cascade Lake medians
 
 ### Fixed
 
+- Nearest `remap` with float maps sampled different pixels for 1-2 channel uint8 images than for 3+ channels, so an
+  image and its mask could disagree. Constant and replicate borders now round half to even for every channel count.
 - `add(uint8 image with C>4, value > 255)` raised `OverflowError`; it now saturates like other channel counts.
 - `add(uint8 single-pixel single-channel image, scalar)` raised `ValueError`, or left a supplied `out` unchanged.
 
