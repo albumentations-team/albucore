@@ -87,8 +87,10 @@ def _median_blur_uint8(
     ksize: int,
     dst: NDArray[np.uint8] | None = None,
 ) -> NDArray[np.uint8]:
-    """Apply OpenCV directly, or per plane where kernels of 7+ do not support the channel count."""
-    if ksize in (3, 5) or get_num_channels(img) <= MAX_OPENCV_WORKING_CHANNELS:
+    """Apply OpenCV directly, or per plane where kernels of 7+ do not support the channel count or image size."""
+    channels = get_num_channels(img)
+    # OpenCV's two-channel kernels of 7+ reject images with a side shorter than the kernel.
+    if ksize in (3, 5) or (channels <= MAX_OPENCV_WORKING_CHANNELS and (channels != 2 or min(img.shape[:2]) >= ksize)):
         if img.shape[-1] == 1 and dst is None:
             dst = np.empty_like(img, order="C")
         return cast("NDArray[np.uint8]", cv2.medianBlur(img, ksize, dst=dst))

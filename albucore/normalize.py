@@ -72,7 +72,8 @@ def _center_scale_cv(
     *,
     out: NDArray[np.float32] | None,
 ) -> NDArray[np.float32]:
-    if img.ndim > 3 or img.shape[-1] > MAX_OPENCV_WORKING_CHANNELS:
+    # OpenCV reads a one-element array as a scalar and would leave the destination unchanged.
+    if img.ndim > 3 or img.shape[-1] > MAX_OPENCV_WORKING_CHANNELS or img.size == 1:
         return _center_scale_numpy(
             img,
             np.asarray(center, dtype=np.float32),

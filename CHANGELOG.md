@@ -28,6 +28,8 @@ Speedups are single-thread public calls, macOS M4 Max / GCP Cascade Lake medians
 ### Fixed
 
 - `add(uint8 image with C>4, value > 255)` raised `OverflowError`; it now saturates like other channel counts.
+- One-pixel single-channel images gave wrong float-to-uint8 conversion, float `median_blur` and per-channel
+  normalization, and integer uint8 `multiply` raised. Two-channel `median_blur` of 7+ raised on small images.
 - `add(uint8 single-pixel single-channel image, scalar)` raised `ValueError`, or left a supplied `out` unchanged.
 
 ### Removed
