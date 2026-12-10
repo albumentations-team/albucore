@@ -87,10 +87,9 @@ def _median_blur_uint8(
     ksize: int,
     dst: NDArray[np.uint8] | None = None,
 ) -> NDArray[np.uint8]:
-    """Apply OpenCV directly, or per plane where kernels of 7+ do not support the channel count or image size."""
-    channels = get_num_channels(img)
-    # OpenCV's two-channel kernels of 7+ reject images with a side shorter than the kernel.
-    if ksize in (3, 5) or (channels <= MAX_OPENCV_WORKING_CHANNELS and (channels != 2 or min(img.shape[:2]) >= ksize)):
+    """Apply OpenCV directly, or per plane where kernels of 7+ do not support the channel count."""
+    # Whether OpenCV accepts two channels here depends on the platform and image size.
+    if ksize in (3, 5) or get_num_channels(img) in (1, 3, MAX_OPENCV_WORKING_CHANNELS):
         if img.shape[-1] == 1 and dst is None:
             dst = np.empty_like(img, order="C")
         return cast("NDArray[np.uint8]", cv2.medianBlur(img, ksize, dst=dst))
@@ -179,10 +178,10 @@ def median_blur(
 ) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | torch.Tensor:
     """Median blur with dtype- and kernel-aware OpenCV routing.
 
-    uint8 images use OpenCV directly; kernels 7 and larger filter each plane when C > 4, and contiguous uint8 Tensors
-    filter their channel planes without repacking. Float32 kernels 3 and 5
-    use OpenCV on the original values; larger float32 kernels use a documented float32-to-uint8 fallback because
-    OpenCV supports native CV_32F median filtering only for apertures 3 and 5.
+    uint8 images use OpenCV directly; kernels 7 and larger filter each plane when C is 2 or above 4, and contiguous
+    uint8 Tensors filter their channel planes without repacking. Float32 kernels 3 and 5 use OpenCV on the original
+    values; larger float32 kernels use a documented float32-to-uint8 fallback because OpenCV supports native CV_32F
+    median filtering only for apertures 3 and 5.
 
     Args:
         img: ``(H, W, C)`` NumPy image or channel-first CPU Tensor with uint8, float16, or float32 dtype.

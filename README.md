@@ -173,7 +173,7 @@ requires a float32 destination. AX owns any protective copy needed before writin
 |---|---|---|---|
 | `hflip` | `(img)` | Mirror left-right | NumPy slice view for every channel count |
 | `vflip` | `(img)` | Mirror top-bottom | NumPy slice view for every channel count |
-| `median_blur` | `(img, ksize, *, layout=None)` | Median filter (odd ksize ≥ 3) | uint8 → direct OpenCV, per plane for C>4 with ksize ≥ 7 and for contiguous Tensors; float16/float32 use the documented OpenCV working paths |
+| `median_blur` | `(img, ksize, *, layout=None)` | Median filter (odd ksize ≥ 3) | uint8 → direct OpenCV, per plane for C=2 or C>4 with ksize ≥ 7 and for contiguous Tensors; float16/float32 use the documented OpenCV working paths |
 | `pad3d` | `(volume, padding, value=0)` | Add constant borders to uint8/float16/float32 volumes or int16 masks | NumPy fill/copy or CPU Torch `F.pad`; preserves NumPy `DHWC` or Tensor `CDHW` |
 | `gaussian_blur3d` | `(volume, sigma, kernel_size=0)` | Blur one volume along depth, height, and width | One NumPy `DHWC` or CPU Torch `CDHW` volume; float32 working passes where needed, then restore the output dtype |
 | `warp_affine3d` | `(volume, matrix, size, interpolation, border_mode, border_value)` | Apply one forward 3D affine matrix to a volume or batch | NumPy `DHWC`/`NDHWC` or CPU Torch `CDHW`/`NCDHW`; one matrix is shared across the batch; native Torch `affine_grid` + `grid_sample` |

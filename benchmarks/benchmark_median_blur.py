@@ -27,7 +27,7 @@ import albucore
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-CHANNELS = (1, 3, 9)
+CHANNELS = (1, 2, 3, 9)
 KERNEL_SIZES = (3, 5, 7)
 
 

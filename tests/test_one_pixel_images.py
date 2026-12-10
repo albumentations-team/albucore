@@ -43,7 +43,7 @@ def test_one_pixel_outputs_are_written(dtype: type[np.generic]) -> None:
 
 
 @pytest.mark.parametrize("ksize", [7, 9, 15])
-@pytest.mark.parametrize("spatial", [(1, 1), (4, 16), (16, 4), (8, 8), (16, 16)])
+@pytest.mark.parametrize("spatial", [(1, 1), (4, 16), (16, 4), (16, 16), (96, 128)])
 def test_two_channel_median_blur_matches_per_channel(spatial: tuple[int, int], ksize: int) -> None:
     image = np.random.default_rng(0).integers(0, 256, (*spatial, 2), np.uint8)
     expected = np.concatenate([albucore.median_blur(image[..., c : c + 1].copy(), ksize) for c in range(2)], axis=-1)
