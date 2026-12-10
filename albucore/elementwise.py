@@ -12,7 +12,7 @@ import torch
 from albucore._float_cast import _cast_float_numpy
 from albucore.lut import _apply_float_lut
 from albucore.torch_backend import _float16_unary_torch, sqrt_uint8_torch
-from albucore.utils import _LINUX_X86_64, _MACOS_ARM64
+from albucore.utils import _LINUX_X86_64, _MACOS_ARM64, _opencv_elementwise_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -76,7 +76,7 @@ def _opencv_unary(
     if out is not None:
         operation(array.reshape(-1), dst=out.reshape(-1))
         return out
-    result = operation(array)
+    result = operation(_opencv_elementwise_view(array))
     return cast("NDArray[_FloatDTypeT]", result.reshape(array.shape))
 
 

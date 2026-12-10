@@ -27,6 +27,7 @@ from albucore.utils import (
     MAX_OPENCV_WORKING_CHANNELS,
     _batch_operand,
     _broadcast_channel_vector,
+    _opencv_elementwise_view,
     convert_value,
     get_num_channels,
 )
@@ -109,7 +110,14 @@ def _global_min_max(
         return out
     result = np.empty(img.shape, dtype=np.float32) if out is None else out
     target = result if out is None else result.reshape(-1).reshape(img.shape)
-    cv2.normalize(img, target, alpha=0, beta=1, norm_type=cv2.NORM_MINMAX, dtype=cv2.CV_32F)
+    cv2.normalize(
+        _opencv_elementwise_view(img),
+        _opencv_elementwise_view(target),
+        alpha=0,
+        beta=1,
+        norm_type=cv2.NORM_MINMAX,
+        dtype=cv2.CV_32F,
+    )
     return result
 
 

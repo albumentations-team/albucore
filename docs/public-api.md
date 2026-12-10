@@ -144,6 +144,13 @@ The second image has the same shape, dtype and container as the first. Tensor ca
 Strided outputs may require a temporary. The existing NumKong/OpenCV region keeps its rounding and non-finite
 policy; zero weights do not add a new identity shortcut. Caller prevalidation owns metadata and overlap checks.
 
+## Channel counts above the OpenCV limit
+
+Image operations accept more channels than `get_opencv_max_channels()` (128 with OpenCV 5). Channel-wise OpenCV
+kernels then run on groups of up to four channels, and elementwise kernels on a flat view. Results match per-channel
+processing within backend rounding; as for RGB, OpenCV's uint8 linear and cubic resizes can differ from the
+single-channel kernel by a few levels.
+
 ## NumPy image kernels
 
 `box_blur`, `convolve`, `erode`, `dilate`, `linear_transformation_rgb` and `unsharp_mask` live in

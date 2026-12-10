@@ -12,7 +12,13 @@ import cv2
 import numpy as np
 
 from albucore.convert import convert_dtype
-from albucore.utils import _LINUX_X86_64, _MACOS_ARM64, clip
+from albucore.utils import (
+    _LINUX_X86_64,
+    _MACOS_ARM64,
+    _MAX_OPENCV_CHANNELS,
+    clip,
+    maybe_process_in_chunks,
+)
 
 _MACOS_FLOAT32_BOX_BLUR_MIN_ELEMENTS = 20_480
 _LINUX_FLOAT32_BOX_BLUR_MIN_ELEMENTS = 230_400
@@ -158,6 +164,8 @@ def box_blur(img: ImageArrayT, ksize: int) -> ImageArrayT:
 
     Images use HWC with an explicit trailing channel, including C=1.
     """
+    if img.shape[-1] > _MAX_OPENCV_CHANNELS:
+        return cast("ImageArrayT", maybe_process_in_chunks(box_blur, ksize=ksize)(img))
     if img.dtype == np.uint8 and ksize > 1:
         return cast("ImageArrayT", cv2.blur(img, (ksize, ksize), dst=np.empty_like(img, order="C")))
     if img.dtype == np.float32 and ksize > 1 and img.flags.c_contiguous:
@@ -187,6 +195,8 @@ def erode(img: ImageArrayT, kernel: NDArray[Any]) -> ImageArrayT:
 
     Images use HWC with an explicit trailing channel, including C=1.
     """
+    if img.shape[-1] > _MAX_OPENCV_CHANNELS:
+        return cast("ImageArrayT", maybe_process_in_chunks(erode, kernel=kernel)(img))
     identity_result = _identity_morphology_copy(img, kernel)
     if identity_result is not None:
         return identity_result
@@ -212,6 +222,8 @@ def dilate(img: ImageArrayT, kernel: NDArray[Any]) -> ImageArrayT:
 
     Images use HWC with an explicit trailing channel, including C=1.
     """
+    if img.shape[-1] > _MAX_OPENCV_CHANNELS:
+        return cast("ImageArrayT", maybe_process_in_chunks(dilate, kernel=kernel)(img))
     identity_result = _identity_morphology_copy(img, kernel)
     if identity_result is not None:
         return identity_result
@@ -238,6 +250,8 @@ def convolve(img: ImageArrayT, kernel: NDArray[Any], border_mode: int = cv2.BORD
 
     Images use HWC with an explicit trailing channel, including C=1.
     """
+    if kernel.ndim == 2 and img.shape[-1] > _MAX_OPENCV_CHANNELS:
+        return cast("ImageArrayT", maybe_process_in_chunks(convolve, kernel=kernel, border_mode=border_mode)(img))
     input_dtype = img.dtype
     is_half = img.dtype.type is np.float16
     reuse_working = is_half or kernel.ndim == 3 or not img.flags.c_contiguous
@@ -312,6 +326,9 @@ def unsharp_mask(image: ImageArrayT, ksize: int, sigma: float, alpha: float, thr
 
     Images use HWC with an explicit trailing channel, including C=1.
     """
+    if image.shape[-1] > _MAX_OPENCV_CHANNELS:
+        chunked = maybe_process_in_chunks(unsharp_mask, ksize=ksize, sigma=sigma, alpha=alpha, threshold=threshold)
+        return cast("ImageArrayT", chunked(image))
     input_dtype = image.dtype
     working = _opencv_working_image(image, copy=False)
     ksize_tuple = (ksize, ksize)

@@ -11,7 +11,7 @@ import torch.nn.functional as torch_f
 
 from albucore.sampling3d import _restore_uint8
 from albucore.tensor_bridge import numpy_to_tensor_layout, tensor_to_numpy_channel_last
-from albucore.utils import _LINUX_X86_64, get_opencv_max_channels
+from albucore.utils import _LINUX_X86_64, _MAX_OPENCV_CHANNELS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -22,7 +22,6 @@ __all__ = ["gaussian_blur3d"]
 
 
 _AXES = (2, 3, 4)
-_OPENCV_MAX_CHANNELS = get_opencv_max_channels()
 _IDENTITY_KERNEL = np.ones(1, dtype=np.float32)
 
 
@@ -216,13 +215,13 @@ def gaussian_blur3d(
             and volume.dtype in (np.uint8, np.float32)
             and volume.flags.c_contiguous
             and volume.shape[-1] in (1, 3, 5, 9)
-            and volume.shape[0] * volume.shape[-1] <= _OPENCV_MAX_CHANNELS
+            and volume.shape[0] * volume.shape[-1] <= _MAX_OPENCV_CHANNELS
         ):
             return _separable_filter3d_numpy_opencv_xy_torch_depth(volume, kernels)
         if (
             isinstance(volume, torch.Tensor)
             and volume.dtype in (torch.uint8, torch.float32)
-            and volume.shape[0] * volume.shape[1] <= _OPENCV_MAX_CHANNELS
+            and volume.shape[0] * volume.shape[1] <= _MAX_OPENCV_CHANNELS
         ):
             channel_last = volume.permute(1, 2, 3, 0)
             contiguous_cdhw = volume.is_contiguous() and volume.shape[0] in (1, 3, 5)
