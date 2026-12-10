@@ -258,8 +258,8 @@ in the benchmark JSON's `data_pattern_rows`; the matrix is also in
 OpenCV warps 1, 3 and 4 channel uint8, uint16 and float32 images with one coordinate rule and other channel counts
 with a fixed-point rule that picks different pixels. `warp_affine` and `warp_perspective` therefore give every nearest
 warp, for uint8, float16 and float32, to the first rule: a whole-pixel integer view where one exists (for example two
-uint8 channels as one uint16), two parts for other counts up to 8, and above that one warp of an int16 coordinate grid
-followed by an integer-map `remap`. On ARM, uint8 single-channel perspective warps go through uint16 because the HAL
+uint8 channels as one uint16), and otherwise one warp of an int16 coordinate grid followed by an integer-map `remap`
+(measured as fast as splitting into two warps, or faster, on ARM and x86). On ARM, uint8 single-channel perspective warps go through uint16 because the HAL
 kernel picks other pixels.
 
 One thread, Apple M4 Max, public calls at 256/512/1024, time relative to the previous channel-dependent routes:

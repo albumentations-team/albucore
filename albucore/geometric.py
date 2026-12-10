@@ -51,8 +51,6 @@ _REMAP_INTERP_NEEDS_CHUNK = {cv2.INTER_CUBIC, cv2.INTER_LANCZOS4}
 _RESIZE_TENSOR_FLOAT16_LINEAR_MIN_ELEMENTS = 16_384
 _RESIZE_TENSOR_FLOAT16_NEAREST_MIN_ELEMENTS = 61_440
 _LINUX_FLOAT16_TENSOR_PAD_MAX_ELEMENTS = 3_686_400
-# Nearest warps above this channel count warp a coordinate grid once and gather with remap.
-_WARP_NEAREST_MAX_SPLIT_CHANNELS = 8
 
 __all__ = [
     "copy_make_border",
@@ -380,19 +378,6 @@ def _warp_nearest_into(
         )
         return
 
-    if channels <= _WARP_NEAREST_MAX_SPLIT_CHANNELS:
-        for start, stop in ((0, 4), (4, channels)):
-            to_part = [index for offset in range(stop - start) for index in (start + offset, offset)]
-            from_part = [index for offset in range(stop - start) for index in (offset, start + offset)]
-            part = np.empty((*src.shape[:2], stop - start), dtype=src.dtype)
-            cv2.mixChannels([src], [part], to_part)
-            part_dst = np.empty((*dst.shape[:2], stop - start), dtype=dst.dtype)
-            if border_mode == cv2.BORDER_TRANSPARENT:
-                cv2.mixChannels([dst], [part_dst], to_part)
-            _warp_nearest_into(perspective, part, matrix, dsize, flags, border_mode, fill[start:stop], part_dst)
-            cv2.mixChannels([part_dst], [dst], from_part)
-        return
-
     # Warp the source coordinates themselves, then gather every channel with one integer-map remap.
     # One int32 per pixel holds (x, y) as two int16 values on the little-endian platforms OpenCV wheels support.
     height, width = src.shape[:2]
@@ -539,7 +524,7 @@ def warp_affine(
 
     Nearest warps pick the same source pixels for every channel count and dtype: float32 coordinates rounded half to
     even, as nearest ``remap`` does. OpenCV applies that rule to 1, 3 and 4 channel images only, so other pixel sizes
-    are warped through such a view, in two parts (up to 8 channels), or through a warped coordinate grid.
+    are warped through such a view or, where none exists, through a warped coordinate grid.
     On x86 builds with IPP, affine warps with constant or replicate borders round ties up instead, again for every
     channel count and dtype; IPP is kept there because it is up to twice as fast.
 
