@@ -38,6 +38,8 @@ def _cv2_lut_channel_last(img: NDArray[np.uint8], lut: np.ndarray, *, out: np.nd
     num_channels = img.shape[-1]
     result = np.empty(img.shape, dtype=lut.dtype) if out is None else out
     if num_channels > _MAX_OPENCV_CHANNELS:
+        if not img.size:
+            return result
         for channel in range(num_channels):
             plane = img[..., channel]
             table = lut if lut.ndim == 1 else np.ascontiguousarray(lut[:, 0, channel])

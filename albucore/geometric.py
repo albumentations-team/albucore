@@ -864,9 +864,9 @@ def copy_make_border(
 ) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | torch.Tensor:
     """Pad image with border. Drop-in for cv2.copyMakeBorder with multi-channel support.
 
-    Chunks only when C > 4 AND value is per-channel (len>4, non-uniform). Otherwise
-    uses cv2.copyMakeBorder directly. For BORDER_CONSTANT with scalar or len<=4,
-    no chunking needed.
+    Images above the OpenCV channel limit are processed in chunks of up to 4 channels. Per-channel
+    BORDER_CONSTANT values (C > 4, len>4, non-uniform) are filled with NumPy. Otherwise uses
+    cv2.copyMakeBorder directly.
 
     Args:
         img: (H, W, C) uint8, float16, or float32 image.
@@ -1311,8 +1311,7 @@ def resize(
 
     cv2.resize with INTER_AREA asserts cn <= 4 internally on downscale, so 5+ channel images
     being downscaled with INTER_AREA are processed in chunks of up to 4 channels, as are images
-    above the OpenCV channel limit.
-    All other cases are passed directly to cv2.resize.
+    above the OpenCV channel limit. All other cases are passed directly to cv2.resize.
     Contiguous float16 NCHW and multi-channel CHW Tensors use native CPU nearest interpolation from 61,440 elements;
     single-channel CHW keeps the existing route. For linear interpolation, multi-channel Tensors that shrink an axis
     use float32 Torch interpolation and cast back to float16; upscales use the float32 OpenCV bridge. NumPy inputs use

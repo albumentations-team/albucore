@@ -131,6 +131,24 @@ def test_match_histograms_above_opencv_channel_limit() -> None:
     )
 
 
+@pytest.mark.parametrize("spatial", [(4, 0), (0, 4)])
+def test_lookup_tables_accept_empty_images_above_opencv_channel_limit(spatial: tuple[int, int]) -> None:
+    img = np.zeros((*spatial, _CHANNELS[0]), np.uint8)
+
+    assert albucore.convert_dtype(img, np.float32).shape == img.shape
+    assert albucore.multiply(img, np.full(_CHANNELS[0], 1.5, np.float32)).shape == img.shape
+
+
+def test_copy_make_border_writes_dst_above_opencv_channel_limit() -> None:
+    img = _images(np.uint8, _CHANNELS[0], _SPATIAL)[0]
+    destination = np.empty((_SPATIAL[0] + 3, _SPATIAL[1] + 7, _CHANNELS[0]), np.uint8)
+
+    result = albucore.copy_make_border(img, 1, 2, 3, 4, cv2.BORDER_REFLECT_101, dst=destination)
+
+    assert result is destination
+    np.testing.assert_array_equal(destination, np.pad(img, ((1, 2), (3, 4), (0, 0)), mode="reflect"))
+
+
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_global_min_max_above_opencv_channel_limit(dtype: type[np.generic]) -> None:
     img = _images(dtype, _CHANNELS[0], _SPATIAL)[0]
