@@ -259,11 +259,12 @@ OpenCV warps 1, 3 and 4 channel uint8, uint16 and float32 images with one coordi
 with a fixed-point rule that picks different pixels. `warp_affine` and `warp_perspective` therefore give every nearest
 warp, for uint8, float16 and float32, to the first rule: a whole-pixel integer view where one exists (for example two
 uint8 channels as one uint16), and otherwise one warp of an int16 coordinate grid followed by an integer-map `remap`
-(measured as fast as splitting into two warps, or faster, on ARM and x86). On ARM, uint8 single-channel perspective warps go through uint16 because the HAL
-kernel picks other pixels.
+(in most measured cells on ARM and x86 close to or faster than splitting into two warps). On ARM, uint8 single-channel perspective warps go through uint16 because the HAL
+kernel picks other pixels. On x86 builds with IPP, affine warps with constant or replicate borders round ties up for
+every channel count; IPP stays on because uint8 warps are about twice as fast with it.
 
 One thread, Apple M4 Max, public calls at 256/512/1024, time relative to the previous channel-dependent routes:
-1/3 channels 0.98-1.05x, 2 channels 0.19-0.33x, 5 channels 0.72-1.36x, 9-128 channels 0.25-1.91x.
+1/3 channels 0.98-1.05x, 2 channels 0.20-0.33x, 5 channels 0.79-1.29x, 9-128 channels 0.21-1.90x.
 
 ## NumPy float16 nearest remap
 
