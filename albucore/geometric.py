@@ -337,16 +337,22 @@ def _warp_nearest_kernel(
         warp(src.astype(np.uint16), matrix, dsize, dst=wide, **options)
         np.copyto(dst, wide, casting="unsafe")
         return
-    # IPP rounds nearest ties up in affine and FP32 single-channel perspective warps (OpenCV #30966).
-    skip_ipp = cv2.ipp.useIPP() and (not perspective or (src.dtype == np.float32 and src.shape[-1] == 1))
-    if skip_ipp:
+    # OpenCV #30966: IPP rounds FP32 single-channel nearest perspective ties differently.
+    if (
+        perspective
+        and src.dtype == np.float32
+        and src.shape[-1] == 1
+        and border_mode in (cv2.BORDER_CONSTANT, cv2.BORDER_REPLICATE)
+        and cv2.ipp.useIPP()
+    ):
         # OpenCV 5.1 stores this flag in thread-local storage.
         cv2.ipp.setUseIPP(False)
-    try:
-        warp(src, matrix, dsize, dst=dst, **options)
-    finally:
-        if skip_ipp:
+        try:
+            warp(src, matrix, dsize, dst=dst, **options)
+        finally:
             cv2.ipp.setUseIPP(True)
+        return
+    warp(src, matrix, dsize, dst=dst, **options)
 
 
 def _warp_nearest_into(
@@ -534,6 +540,8 @@ def warp_affine(
     Nearest warps pick the same source pixels for every channel count and dtype: float32 coordinates rounded half to
     even, as nearest ``remap`` does. OpenCV applies that rule to 1, 3 and 4 channel images only, so other pixel sizes
     are warped through such a view, in two parts (up to 8 channels), or through a warped coordinate grid.
+    On x86 builds with IPP, affine warps with constant or replicate borders round ties up instead, again for every
+    channel count and dtype; IPP is kept there because it is up to twice as fast.
 
     For other interpolations OpenCV warpAffine accepts >4 channels up to its encoded channel limit when:
     - Interpolation is INTER_LINEAR or INTER_AREA

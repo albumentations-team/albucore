@@ -91,7 +91,7 @@ def test_nearest_warp_matches_each_channel_alone(
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("channels", [1, 2, 3, 4, 5])
 @pytest.mark.parametrize("warp", [warp_affine, warp_perspective])
-def test_nearest_warp_rounds_half_to_even(
+def test_nearest_warp_tie_rounding(
     warp: Callable[..., np.ndarray],
     channels: int,
     dtype: type[np.generic],
@@ -101,7 +101,10 @@ def test_nearest_warp_rounds_half_to_even(
 
     result = warp(image, matrix, (8, 4), cv2.INTER_NEAREST)
 
-    np.testing.assert_array_equal(result[0], np.repeat([[0], [2], [2], [4], [4], [6], [6], [8]], channels, axis=1))
+    # Half to even, except that IPP affine warps round up.
+    ipp_affine = warp is warp_affine and cv2.ipp.useIPP()
+    expected = [1, 2, 3, 4, 5, 6, 7, 8] if ipp_affine else [0, 2, 2, 4, 4, 6, 6, 8]
+    np.testing.assert_array_equal(result[0], np.repeat(np.array(expected)[:, None], channels, axis=1))
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
@@ -261,3 +264,20 @@ def test_nearest_warp_picks_the_same_pixels_for_every_dtype(
         result = warp(image.astype(dtype), matrix, _DSIZE, cv2.INTER_NEAREST)
 
         np.testing.assert_array_equal(result, expected.astype(dtype))
+
+
+@pytest.mark.parametrize("shape", [(1, 9), (9, 1), (2, 2)])
+@pytest.mark.parametrize("channels", [2, 5, 9])
+@pytest.mark.parametrize("warp", [warp_affine, warp_perspective])
+def test_nearest_warp_of_tiny_images(
+    warp: Callable[..., np.ndarray],
+    channels: int,
+    shape: tuple[int, int],
+) -> None:
+    image = _image(np.uint8, channels)[: shape[0], : shape[1]]
+    matrix = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1]], dtype=np.float32)
+
+    result = warp(image, matrix, _DSIZE, cv2.INTER_NEAREST, cv2.BORDER_REPLICATE)
+
+    expected = _warp_each_channel(warp, image, matrix, cv2.BORDER_REPLICATE, np.zeros(channels))
+    np.testing.assert_array_equal(result, expected)
