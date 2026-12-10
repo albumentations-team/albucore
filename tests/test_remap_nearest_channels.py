@@ -3,6 +3,7 @@
 import cv2
 import numpy as np
 import pytest
+import torch
 
 from albucore.geometric import remap
 
@@ -84,6 +85,21 @@ def test_nearest_remap_far_outside_the_source_matches_three_channels(channels: i
     result = remap(np.dstack([plane] * channels), map_x, map_y, cv2.INTER_NEAREST, border_mode)
 
     np.testing.assert_array_equal(result, np.dstack([reference] * channels))
+
+
+@pytest.mark.parametrize("layout", ["CHW", "NCHW"])
+@pytest.mark.parametrize("channels", [1, 2])
+def test_tensor_nearest_remap_matches_numpy(channels: int, layout: str) -> None:
+    map_x, map_y = _tie_maps()
+    image = _image(np.uint8, channels)
+    expected = torch.from_numpy(remap(image, map_x, map_y, cv2.INTER_NEAREST)).permute(2, 0, 1)
+    tensor = torch.from_numpy(image).permute(2, 0, 1).contiguous()
+    if layout == "NCHW":
+        tensor, expected = tensor[None], expected[None]
+
+    result = remap(tensor, map_x, map_y, cv2.INTER_NEAREST, layout=layout)
+
+    assert torch.equal(result, expected)
 
 
 def test_two_channel_uint8_nearest_remap_strided_input_and_dst() -> None:
