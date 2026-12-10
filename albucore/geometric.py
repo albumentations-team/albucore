@@ -47,8 +47,6 @@ _RESIZE3D_NEAREST_TAKE_MAX_AXIS = 1 << 24
 _RESIZE3D_DEPTH_ONE_MIN_ELEMENTS = 4_096
 # remap does not support INTER_LINEAR_EXACT; only CUBIC/LANCZOS4 need chunking
 _REMAP_INTERP_NEEDS_CHUNK = {cv2.INTER_CUBIC, cv2.INTER_LANCZOS4}
-# For these borders OpenCV's 1-2 channel uint8 kernels round float nearest maps half up; 3+ channels round half to even.
-_REMAP_UINT8_HALF_UP_BORDERS = {cv2.BORDER_CONSTANT, cv2.BORDER_REPLICATE}
 _MAX_OPENCV_CHANNELS = get_opencv_max_channels()
 _RESIZE_TENSOR_FLOAT16_LINEAR_MIN_ELEMENTS = 16_384
 _RESIZE_TENSOR_FLOAT16_NEAREST_MIN_ELEMENTS = 61_440
@@ -1003,6 +1001,10 @@ def _remap_float16_nearest(
         dst=destination,
     )
     return cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]", result.view(np.float16))
+
+
+# For these borders OpenCV's 1-2 channel uint8 kernels round float nearest maps half up; 3+ channels round half to even.
+_REMAP_UINT8_HALF_UP_BORDERS = {cv2.BORDER_CONSTANT, cv2.BORDER_REPLICATE}
 
 
 def _remap_two_channel_uint8_nearest(
