@@ -27,6 +27,11 @@ Speedups are single-thread public calls, macOS M4 Max / GCP Cascade Lake medians
 
 ### Fixed
 
+- Nearest `warp_affine` and `warp_perspective` sampled different pixels for different channel counts, so an image and
+  its mask could disagree. Every channel count and dtype now rounds float32 coordinates half to even, like `remap`.
+- A NumPy scalar `border_value` such as `np.float32(7)` filled with zero.
+- `BORDER_TRANSPARENT` did not keep destination pixels for images split into chunks, and `remap` gave wrong results
+  when one array was passed as both maps.
 - Nearest `remap` with float maps sampled different pixels for 1-2 channel uint8 images than for 3+ channels, so an
   image and its mask could disagree. Constant and replicate borders now round half to even for every channel count.
 - `add(uint8 image with C>4, value > 255)` raised `OverflowError`; it now saturates like other channel counts.

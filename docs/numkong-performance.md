@@ -253,37 +253,17 @@ These cases remain open performance gates and are included by `--with-data-patte
 in the benchmark JSON's `data_pattern_rows`; the matrix is also in
 [OpenCV #30217](https://github.com/opencv/opencv/issues/30217).
 
-## NumPy float16 nearest affine warp
+## NumPy nearest affine and perspective warps
 
-`warp_affine(..., INTER_NEAREST)` copies source pixels and does not interpolate
-their values. For contiguous HWC float16 images with the default zero constant
-border, Albucore passes the half storage through an integer view and restores
-the float16 view after OpenCV. It uses CV_16U for C=1/3 and a two-byte-per-pixel
-CV_8U view for C=9 because the byte kernel did not preserve the same coordinate
-mapping for the smaller channel layouts. The route falls back to float32 for
-other borders, non-contiguous input, or other interpolation modes.
+OpenCV warps 1, 3 and 4 channel uint8, uint16 and float32 images with one coordinate rule and other channel counts
+with a fixed-point rule that picks different pixels. `warp_affine` and `warp_perspective` therefore give every nearest
+warp, for uint8, float16 and float32, to the first rule: a whole-pixel integer view where one exists (for example two
+uint8 channels as one uint16), two parts for other counts up to 8, and above that one warp of an int16 coordinate grid
+followed by an integer-map `remap`. On ARM, uint8 single-channel perspective warps go through uint16 because the HAL
+kernel picks other pixels.
 
-A one-thread full-public grid used four non-square input sizes, C=1/3/9, identity
-and affine matrices, 10 warmups, and 101 interleaved samples. All 24 outputs
-matched the float32 public result cast to float16 bitwise; no pair was robustly
-slower and the maximum ratio was 1.031×. Code and measurements are in
-[OpenCV #25019](https://github.com/opencv/opencv/issues/25019#issuecomment-6112519769).
-
-## NumPy float16 nearest perspective warp
-
-`warp_perspective(..., INTER_NEAREST)` copies selected pixels, so contiguous HWC
-float16 inputs with the default zero constant border can pass through an integer
-view. CV_16U is used for C=1/3 and a CV_8U byte view for C=9. Other channels,
-borders, strides, `dst` outputs, non-float32 matrices, and interpolation modes
-use the float32 working route.
-
-A one-thread public grid used four non-square sizes, C=1/3/9, a non-identity
-projective matrix, 5 warmups, and 101 interleaved samples. All 12 outputs
-matched the float32 public result cast to float16 bitwise; the half route took
-0.574–0.907× float32 time with no robust slow cell. The measurements and matrix
-are in
-[`warp_perspective_nearest_public_101_20261011.json`](../_internal/float16_probe_20261010/warp_perspective_nearest_public_101_20261011.json)
-and [OpenCV #25019](https://github.com/opencv/opencv/issues/25019#issuecomment-6112519769).
+One thread, Apple M4 Max, public calls at 256/512/1024, time relative to the previous channel-dependent routes:
+1/3 channels 0.98-1.05x, 2 channels 0.19-0.33x, 5 channels 0.72-1.36x, 9-128 channels 0.25-1.91x.
 
 ## NumPy float16 nearest remap
 
