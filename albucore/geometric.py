@@ -295,8 +295,14 @@ def _warp_affine_chunked(
 def _convert_border_values(values: object, dtype: np.dtype) -> np.ndarray:
     """Convert per-channel border values to the image dtype the way OpenCV does."""
     channel_values = np.asarray(values, dtype=np.float64).reshape(-1)
-    if dtype == np.uint8:
-        return np.clip(np.rint(channel_values), 0, 255).astype(np.uint8)
+    if np.issubdtype(dtype, np.integer):
+        limits = np.iinfo(dtype)
+        rounded = np.rint(channel_values)
+        # float64 rounds the int64 and uint64 maxima up, so the clipped value can still be out of range.
+        with np.errstate(invalid="ignore"):
+            converted = np.clip(rounded, limits.min, limits.max).astype(dtype)
+        converted[rounded >= limits.max] = limits.max
+        return converted
     # OpenCV converts the double value to float32 first, so float16 rounds twice.
     with np.errstate(over="ignore"):
         return channel_values.astype(np.float32).astype(dtype)

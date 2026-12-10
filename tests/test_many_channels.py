@@ -157,3 +157,27 @@ def test_median_blur_channel_last_tensor_above_opencv_channel_limit(ksize: int) 
     result = albucore.median_blur(tensor, ksize, layout="CHW")
 
     np.testing.assert_array_equal(result.permute(1, 2, 0).numpy(), albucore.median_blur(img, ksize))
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8, np.uint16, np.int16, np.int32])
+def test_copy_make_border_rounds_and_saturates_integer_fills_like_opencv(dtype: type) -> None:
+    values = (2.7, 70000, 16777217, -5, 0)
+    expected = [
+        cv2.copyMakeBorder(np.zeros((1, 1), dtype), 1, 0, 0, 0, cv2.BORDER_CONSTANT, value=value)[0, 0]
+        for value in values
+    ]
+
+    result = albucore.copy_make_border(np.zeros((2, 2, len(values)), dtype), 1, 1, 1, 1, value=values)
+
+    border = np.concatenate([result[0], result[-1], result[:, 0], result[:, -1]])
+    np.testing.assert_array_equal(border, np.tile(np.array(expected, dtype), (len(border), 1)))
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.uint64])
+def test_copy_make_border_saturates_64_bit_integer_fills(dtype: type) -> None:
+    limits = np.iinfo(dtype)
+    values = (float(limits.max), 2.0 * float(limits.max), 2.0 * float(limits.min) - 5, 2.7, 0)
+
+    result = albucore.copy_make_border(np.zeros((2, 2, len(values)), dtype), 1, 0, 0, 0, value=values)
+
+    np.testing.assert_array_equal(result[0, 0], np.array([limits.max, limits.max, limits.min, 3, 0], dtype))
