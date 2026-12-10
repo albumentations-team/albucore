@@ -62,7 +62,6 @@ def _assert_matches_per_channel(
     operation: Operation,
     img: np.ndarray,
     other: np.ndarray,
-    uint8_levels: int = 1,
 ) -> None:
     expected = np.concatenate(
         [
@@ -81,7 +80,7 @@ def _assert_matches_per_channel(
     assert result.dtype == expected.dtype
     assert result.shape == expected.shape
     # Backends differ by rounding only: one uint8 level, or one float16 step near one.
-    tolerance = uint8_levels if result.dtype == np.uint8 else 2e-3 if result.dtype == np.float16 else 1e-5
+    tolerance = 1 if result.dtype == np.uint8 else 2e-3 if result.dtype == np.float16 else 1e-5
     np.testing.assert_allclose(result.astype(np.float64), expected.astype(np.float64), rtol=0, atol=tolerance)
 
 
@@ -89,14 +88,7 @@ def _assert_matches_per_channel(
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("name", _SPATIAL_OPERATIONS)
 def test_spatial_operations_above_opencv_channel_limit(name: str, dtype: type[np.generic], channels: int) -> None:
-    # OpenCV's uint8 linear upscale of multi-channel images, RGB included, is up to three levels from single-channel.
-    uint8_levels = 3 if name == "resize_linear" else 1
-
-    _assert_matches_per_channel(
-        _SPATIAL_OPERATIONS[name],
-        *_images(dtype, channels, _SPATIAL),
-        uint8_levels=uint8_levels,
-    )
+    _assert_matches_per_channel(_SPATIAL_OPERATIONS[name], *_images(dtype, channels, _SPATIAL))
 
 
 @pytest.mark.parametrize("spatial", [_SPATIAL, (1, 14)])

@@ -1311,7 +1311,8 @@ def resize(
 
     cv2.resize with INTER_AREA asserts cn <= 4 internally on downscale, so 5+ channel images
     being downscaled with INTER_AREA are processed in chunks of up to 4 channels, as are images
-    above the OpenCV channel limit. All other cases are passed directly to cv2.resize.
+    above the OpenCV channel limit (uint8 linear: one plane at a time). All other cases are passed
+    directly to cv2.resize.
     Contiguous float16 NCHW and multi-channel CHW Tensors use native CPU nearest interpolation from 61,440 elements;
     single-channel CHW keeps the existing route. For linear interpolation, multi-channel Tensors that shrink an axis
     use float32 Torch interpolation and cast back to float16; upscales use the float32 OpenCV bridge. NumPy inputs use
@@ -1337,6 +1338,14 @@ def resize(
         return dispatch_tensor_image(img, layout, resize, dsize, fx, fy, interpolation)
 
     if img.shape[-1] > _MAX_OPENCV_CHANNELS:
+        if img.dtype == np.uint8 and interpolation == cv2.INTER_LINEAR:
+            # OpenCV's multi-channel uint8 linear kernels round differently from the single-channel one.
+            return np.dstack(
+                [
+                    cv2.resize(img[..., channel], dsize, fx=fx, fy=fy, interpolation=interpolation)
+                    for channel in range(img.shape[-1])
+                ],
+            )
         return maybe_process_in_chunks(resize, dsize=dsize, fx=fx, fy=fy, interpolation=interpolation)(img)
 
     if img.dtype == np.float16:

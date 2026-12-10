@@ -147,9 +147,8 @@ policy; zero weights do not add a new identity shortcut. Caller prevalidation ow
 ## Channel counts above the OpenCV limit
 
 Image operations accept more channels than `get_opencv_max_channels()` (128 with OpenCV 5). Channel-wise OpenCV
-kernels then run on groups of up to four channels, and elementwise kernels on a flat view. Results match per-channel
-processing within backend rounding; as for RGB, OpenCV's uint8 linear and cubic resizes can differ from the
-single-channel kernel by a few levels.
+kernels then run on groups of up to four channels (uint8 linear `resize`: one at a time), and elementwise kernels on a
+flat view. Results match per-channel processing within backend rounding, at most one uint8 level.
 
 ## NumPy image kernels
 
