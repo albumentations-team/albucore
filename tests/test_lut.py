@@ -1,5 +1,6 @@
 """Shared lookup tables match independent OpenCV results."""
 
+from collections.abc import Callable
 from typing import cast
 
 import cv2
@@ -7,7 +8,7 @@ import numpy as np
 import pytest
 
 import albucore.lut as lut_module
-from albucore import apply_uint8_lut
+from albucore import apply_uint8_lut, normalize
 
 
 @pytest.mark.parametrize(
@@ -144,3 +145,22 @@ def test_float_lut_on_planar_views_writes_every_output_layout(destination: str) 
     if out is not None:
         assert result is out
     np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [lambda batch: batch[:, :, ::-1], lambda batch: batch[:, ::-1], lambda batch: batch[:, 1:-1, 1:-1]],
+    ids=["horizontal-flip", "vertical-flip", "crop"],
+)
+@pytest.mark.parametrize("channels", [1, 3, 5])
+def test_normalize_strided_uint8_batch_wider_than_opencv_channels(
+    layout: Callable[[np.ndarray], np.ndarray],
+    channels: int,
+) -> None:
+    batch = layout(np.random.default_rng(137).integers(0, 256, (2, 5, 600, channels), dtype=np.uint8))
+    mean = np.linspace(90, 110, channels, dtype=np.float32)
+    denominator = np.linspace(0.01, 0.03, channels, dtype=np.float32)
+
+    result = normalize(batch, mean, denominator)
+
+    np.testing.assert_allclose(result, (batch.astype(np.float32) - mean) * denominator, rtol=1e-6, atol=1e-6)
