@@ -1011,14 +1011,15 @@ def _remap_two_channel_uint8_nearest(
     img: NDArray[np.uint8],
     fixed_map: np.ndarray,
     border_mode: int,
-    border_value: float | tuple[float, ...],
+    border_value: float | tuple[float, ...] | None,
     dst: NDArray[np.uint8] | None,
 ) -> NDArray[np.uint8]:
     """Move each two-byte pixel as one uint16, which is faster than OpenCV's two-channel fixed-point kernel."""
     source = img if img.strides[-1] == 1 else np.ascontiguousarray(img)
     result = np.empty((*fixed_map.shape[:2], 2), dtype=np.uint8) if dst is None else dst
     # OpenCV pads a short border value with zeros and rounds it half to even.
-    fill = np.clip(np.rint((*np.ravel(border_value), 0.0)[:2]), 0, 255).astype(np.uint8)
+    values = 0 if border_value is None else border_value
+    fill = np.clip(np.rint((*np.ravel(values), 0.0)[:2]), 0, 255).astype(np.uint8)
     cv2.remap(
         source.view(np.uint16),
         fixed_map,
@@ -1166,16 +1167,16 @@ def remap(
         num_channels > _MAX_OPENCV_CHANNELS or interpolation in _REMAP_INTERP_NEEDS_CHUNK or border_value_cv2 is None
     )
     if img.dtype == np.uint8 and interpolation == cv2.INTER_NEAREST and map_x.dtype == np.float32:
-        half_up = num_channels == 1 and border_mode in _REMAP_UINT8_HALF_UP_BORDERS
-        # Chunking can leave one- and two-channel tails.
-        if num_channels == 2 or half_up or needs_chunk:
+        # Chunking can leave one-channel tails.
+        half_up = (num_channels == 1 or needs_chunk) and border_mode in _REMAP_UINT8_HALF_UP_BORDERS
+        if num_channels == 2 or half_up:
             map_x, map_y = cv2.convertMaps(map_x, map_y, cv2.CV_16SC2, nninterpolation=True)
         if num_channels == 2:
             return _remap_two_channel_uint8_nearest(
                 cast("NDArray[np.uint8]", img),
                 map_x,
                 border_mode,
-                cast("float | tuple[float, ...]", border_value_cv2),
+                border_value_cv2,
                 cast("NDArray[np.uint8] | None", dst),
             )
 

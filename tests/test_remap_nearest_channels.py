@@ -64,6 +64,28 @@ def test_two_channel_uint8_nearest_remap_border_value(border_value: float | tupl
     np.testing.assert_array_equal(result, expected)
 
 
+def test_two_channel_uint8_nearest_remap_ignores_long_border_vector() -> None:
+    map_x, map_y = _tie_maps()
+    image = _image(np.uint8, 2)
+
+    result = remap(image, map_x, map_y, cv2.INTER_NEAREST, border_value=np.arange(1, 7))
+
+    np.testing.assert_array_equal(result, remap(image, map_x, map_y, cv2.INTER_NEAREST, border_value=0))
+
+
+@pytest.mark.parametrize("border_mode", [cv2.BORDER_REFLECT, cv2.BORDER_REFLECT_101, cv2.BORDER_WRAP])
+@pytest.mark.parametrize("channels", [1, 4, 129, 130])
+def test_nearest_remap_far_outside_the_source_matches_three_channels(channels: int, border_mode: int) -> None:
+    map_x = np.linspace(-90_000, 90_000, 4_001, dtype=np.float32).reshape(1, -1)
+    map_y = np.zeros_like(map_x)
+    plane = _image(np.uint8, 1)
+    reference = remap(np.dstack([plane] * 3), map_x, map_y, cv2.INTER_NEAREST, border_mode)[..., :1]
+
+    result = remap(np.dstack([plane] * channels), map_x, map_y, cv2.INTER_NEAREST, border_mode)
+
+    np.testing.assert_array_equal(result, np.dstack([reference] * channels))
+
+
 def test_two_channel_uint8_nearest_remap_strided_input_and_dst() -> None:
     map_x, map_y = _tie_maps()
     image = _image(np.uint8, 2)
