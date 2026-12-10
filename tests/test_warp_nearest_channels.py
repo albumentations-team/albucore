@@ -244,3 +244,20 @@ def test_remap_with_one_array_for_both_maps(channels: int) -> None:
     result = remap(image, shared, shared, cv2.INTER_NEAREST, cv2.BORDER_REFLECT)
 
     np.testing.assert_array_equal(result, remap(image, shared, shared.copy(), cv2.INTER_NEAREST, cv2.BORDER_REFLECT))
+
+
+@pytest.mark.parametrize("channels", [1, 2, 3, 5, 9])
+@pytest.mark.parametrize(("warp", "matrix_name"), _CASES)
+def test_nearest_warp_picks_the_same_pixels_for_every_dtype(
+    warp: Callable[..., np.ndarray],
+    matrix_name: str,
+    channels: int,
+) -> None:
+    image = _image(np.uint8, channels)
+    matrix = _matrix(matrix_name)
+    expected = warp(image, matrix, _DSIZE, cv2.INTER_NEAREST)
+
+    for dtype in (np.float16, np.float32):
+        result = warp(image.astype(dtype), matrix, _DSIZE, cv2.INTER_NEAREST)
+
+        np.testing.assert_array_equal(result, expected.astype(dtype))

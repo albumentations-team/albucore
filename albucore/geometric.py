@@ -331,23 +331,22 @@ def _warp_nearest_kernel(
     """Write one nearest warp of a 1, 3 or 4 channel image into ``dst``."""
     warp = cv2.warpPerspective if perspective else cv2.warpAffine
     options = {"flags": flags, "borderMode": border_mode, "borderValue": border_value}
-    if perspective and src.shape[-1] == 1:
-        if _ARM64 and src.dtype == np.uint8:
-            # The ARM HAL kernel for this type picks other pixels; uint16 uses OpenCV's kernel and is faster.
-            wide = dst.astype(np.uint16)
-            warp(src.astype(np.uint16), matrix, dsize, dst=wide, **options)
-            np.copyto(dst, wide, casting="unsafe")
-            return
-        # OpenCV #30966: IPP rounds FP32 single-channel nearest ties differently.
-        if src.dtype == np.float32 and border_mode in (cv2.BORDER_CONSTANT, cv2.BORDER_REPLICATE) and cv2.ipp.useIPP():
-            # OpenCV 5.1 stores this flag in thread-local storage.
-            cv2.ipp.setUseIPP(False)
-            try:
-                warp(src, matrix, dsize, dst=dst, **options)
-            finally:
-                cv2.ipp.setUseIPP(True)
-            return
-    warp(src, matrix, dsize, dst=dst, **options)
+    if perspective and _ARM64 and src.dtype == np.uint8 and src.shape[-1] == 1:
+        # The ARM HAL kernel for this type picks other pixels; uint16 uses OpenCV's kernel and is faster.
+        wide = dst.astype(np.uint16)
+        warp(src.astype(np.uint16), matrix, dsize, dst=wide, **options)
+        np.copyto(dst, wide, casting="unsafe")
+        return
+    # IPP rounds nearest ties up in affine and FP32 single-channel perspective warps (OpenCV #30966).
+    skip_ipp = cv2.ipp.useIPP() and (not perspective or (src.dtype == np.float32 and src.shape[-1] == 1))
+    if skip_ipp:
+        # OpenCV 5.1 stores this flag in thread-local storage.
+        cv2.ipp.setUseIPP(False)
+    try:
+        warp(src, matrix, dsize, dst=dst, **options)
+    finally:
+        if skip_ipp:
+            cv2.ipp.setUseIPP(True)
 
 
 def _warp_nearest_into(
