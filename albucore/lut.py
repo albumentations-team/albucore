@@ -79,10 +79,12 @@ def _apply_float_lut(
     for i in range(num_channels):
         plane_lut = np.ascontiguousarray(lut[:, 0, i])
         plane_out = result[..., i]
+        # OpenCV reads a batch plane (N, H, W) as an image with W channels, so pass it as rows.
+        plane = img[..., i].reshape(-1, img.shape[-2])
         if plane_out.flags.c_contiguous:
-            cv2.LUT(img[..., i], plane_lut, dst=plane_out)
+            cv2.LUT(plane, plane_lut, dst=plane_out.reshape(plane.shape))
         else:
-            plane_out[...] = cv2.LUT(img[..., i], plane_lut)
+            plane_out[...] = cv2.LUT(plane, plane_lut).reshape(plane_out.shape)
     return result
 
 
