@@ -62,7 +62,8 @@ def _convert_float_to_uint8(
     out: NDArray[np.uint8] | None,
 ) -> NDArray[np.uint8]:
     if (
-        0 < img.size <= _OPENCV_MAX_ELEMENTS
+        # OpenCV reads a one-element array as a scalar.
+        1 < img.size <= _OPENCV_MAX_ELEMENTS
         and img.ndim >= _MIN_IMAGE_NDIM
         and img.flags.c_contiguous
         and (out is None or out.flags.c_contiguous)

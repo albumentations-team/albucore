@@ -426,7 +426,8 @@ def _multiply_scalar(
     if _is_uint8_image(img):
         destination_u8 = cast("NDArray[np.uint8] | None", out)
         if (
-            img.size <= _UINT8_INTEGER_MULTIPLY_MAX_ELEMENTS
+            # OpenCV reads a one-element array as a scalar.
+            1 < img.size <= _UINT8_INTEGER_MULTIPLY_MAX_ELEMENTS
             and -_UINT8_INTEGER_MULTIPLY_MAX_SCALAR <= value <= _UINT8_INTEGER_MULTIPLY_MAX_SCALAR
             and float(value).is_integer()
             and img.flags.c_contiguous

@@ -30,6 +30,8 @@ Speedups are single-thread public calls, macOS M4 Max / GCP Cascade Lake medians
 - Nearest `remap` with float maps sampled different pixels for 1-2 channel uint8 images than for 3+ channels, so an
   image and its mask could disagree. Constant and replicate borders now round half to even for every channel count.
 - `add(uint8 image with C>4, value > 255)` raised `OverflowError`; it now saturates like other channel counts.
+- One-pixel single-channel images gave wrong float-to-uint8 conversion, float `median_blur` and per-channel
+  normalization, and integer uint8 `multiply` raised. Two-channel `median_blur` of 7+ raised `cv2.error`.
 - `add(uint8 single-pixel single-channel image, scalar)` raised `ValueError`, or left a supplied `out` unchanged.
 - Images with more channels than OpenCV supports (129+ with OpenCV 5) raised `cv2.error` in the filters, morphology,
   `resize`, `copy_make_border`, `power`, `exp`, float32 `add_weighted`, uint8 per-channel lookup tables (`add`,
