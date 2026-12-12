@@ -106,7 +106,8 @@ def _convert_dtype_torch(
             if out is None or working_dtype != torch_dtype or (torch_dtype == torch.float16 and not out.is_contiguous())
             else out.copy_(img)
         )
-        normalized.div_(divisor)
+        if divisor != 1:
+            normalized.div_(divisor)
         if out is None and working_dtype != torch_dtype:
             normalized = normalized.to(torch_dtype)
         return normalized if out is None or normalized is out else out.copy_(normalized)

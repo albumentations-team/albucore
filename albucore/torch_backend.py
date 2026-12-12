@@ -157,19 +157,22 @@ def uint8_to_float_torch(
     if out is not None and any(stride < 0 for stride in out.strides):
         return None
     source = torch.from_numpy(image)
+    target_dtype = torch.float32 if dtype == np.float32 else torch.float16
     if out is None:
-        result = source.to(torch.float32 if dtype == np.float32 else torch.float16)
-        result.div_(divisor)
+        result = source.to(target_dtype)
+        if divisor != 1:
+            result.div_(divisor)
         return cast("NDArray[np.float16] | NDArray[np.float32]", result.numpy())
     destination = torch.from_numpy(out)
-    if dtype == np.float16 and not out.flags.c_contiguous:
+    if divisor != 1 and dtype == np.float16 and not out.flags.c_contiguous:
         # Strided half division can narrow the divisor to float16; divide in float32, then cast.
         working = source.to(torch.float32)
         working.div_(divisor)
         destination.copy_(working)
         return out
     destination.copy_(source)
-    destination.div_(divisor)
+    if divisor != 1:
+        destination.div_(divisor)
     return out
 
 
