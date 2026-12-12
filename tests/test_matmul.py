@@ -172,6 +172,26 @@ class TestMatmul:
 
         np.testing.assert_allclose(result, a @ b, rtol=1e-6, atol=1e-6)
 
+    @pytest.mark.parametrize("k", [258, 259, 33_025, 33_026])
+    @pytest.mark.parametrize("as_tensor", [False, True], ids=["numpy", "tensor"])
+    def test_uint8_matmul_all_255_across_integer_and_float_bounds(self, k: int, as_tensor: bool) -> None:
+        a = np.full((2, k), 255, dtype=np.uint8)
+        b = np.full((k, 3), 255, dtype=np.uint8)
+        expected_byte = (k * 255 * 255) & 0xFF
+        expected = np.full((2, 3), expected_byte, dtype=np.uint8)
+
+        if as_tensor:
+            result = matmul(torch.from_numpy(a), torch.from_numpy(b))
+            assert isinstance(result, torch.Tensor)
+            assert result.dtype == torch.uint8
+            np.testing.assert_array_equal(result.numpy(), expected)
+            return
+
+        result = matmul(a, b)
+        assert isinstance(result, np.ndarray)
+        assert result.dtype == np.uint8
+        np.testing.assert_array_equal(result, expected)
+
 
 class TestPairwiseDistancesSquared:
     @pytest.mark.parametrize("n,m", [(1, 999), (1, 1000), (25, 40)])

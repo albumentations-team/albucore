@@ -283,9 +283,11 @@ def matmul(a: np.ndarray | torch.Tensor, b: np.ndarray | torch.Tensor) -> np.nda
 
     if a.dtype == np.uint8 and b.dtype == np.uint8:
         # BLAS sums stay exact: float32 holds every partial sum below 2**24, float64 below 2**53.
-        working = np.float32 if a.shape[-1] * 255 * 255 < 2**24 else np.float64
+        max_product = a.shape[-1] * 255 * 255
+        working = np.float32 if max_product < 2**24 else np.float64
+        integer = np.int32 if max_product <= 2**31 - 1 else np.int64
         product = a.astype(working) @ b.astype(working)
-        return cast("NDArray[np.uint8]", product.astype(np.int64).astype(np.uint8))
+        return cast("NDArray[np.uint8]", product.astype(integer).astype(np.uint8))
 
     if (
         _IS_MACOS_ARM64
