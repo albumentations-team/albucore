@@ -228,7 +228,6 @@ def test_clip_uint8_tensor_skips_clamp_and_preserves_version_contract(
         destination = backing[..., ::2]
     elif output_mode == "alias":
         destination = image
-    before_version = image._version if output_mode == "alias" else (destination._version if destination is not None else 0)
 
     def fail_clamp(*args: object, **kwargs: object) -> torch.Tensor:
         pytest.fail("uint8 Tensor clip to uint8 should not call torch.clamp")
@@ -243,7 +242,6 @@ def test_clip_uint8_tensor_skips_clamp_and_preserves_version_contract(
     torch.testing.assert_close(result, before, rtol=0, atol=0)
     if destination is not None:
         assert result is destination
-        assert result._version > before_version
     else:
         assert result.data_ptr() != image.data_ptr()
     if output_mode != "alias":

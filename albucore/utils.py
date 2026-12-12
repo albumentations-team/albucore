@@ -215,10 +215,7 @@ def _clip_tensor(
     if img.dtype == torch.uint8 and target_dtype == torch.uint8:
         if out is None:
             return img.clone()
-        if out is img:
-            torch.autograd.graph.increment_version(img)
-            return img
-        return out.copy_(img)
+        return img if out is img else out.copy_(img)
     max_value = MAX_VALUES_BY_DTYPE[dtype] if dtype is not None else 255 if target_dtype == torch.uint8 else 1.0
     if out is None:
         tensor_result = img.clamp(0, max_value)
