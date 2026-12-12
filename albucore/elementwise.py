@@ -124,13 +124,18 @@ def _torch_unary(
     *,
     out: torch.Tensor | None,
 ) -> torch.Tensor:
-    working = array if array.dtype != torch.uint8 else array.to(torch.float32)
     with torch.no_grad():
+        if array.dtype == torch.uint8:
+            if out is None:
+                working = array.to(torch.float32)
+                return working.exp_() if operation is torch.exp else working.sqrt_()
+            if out.dtype == torch.float32:
+                out.copy_(array)
+                return out.exp_() if operation is torch.exp else out.sqrt_()
+            return operation(array.to(torch.float32), out=out)
         if out is array:
-            if operation is torch.exp:
-                return working.exp_()
-            return working.sqrt_()
-        return operation(working) if out is None else operation(working, out=out)
+            return array.exp_() if operation is torch.exp else array.sqrt_()
+        return operation(array) if out is None else operation(array, out=out)
 
 
 def _exp_tensor_numpy(array: torch.Tensor, out: torch.Tensor | None) -> torch.Tensor:
