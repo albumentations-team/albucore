@@ -1472,14 +1472,14 @@ def resize(
             )
         return maybe_process_in_chunks(resize, dsize=dsize, fx=fx, fy=fy, interpolation=interpolation)(img)
 
+    dsize = _resolve_resize_dsize(img.shape, dsize, fx, fy)
+
     if img.dtype == np.float16:
         nearest_result = _resize_float16_nearest(img, dsize, fx, fy, interpolation)
         if nearest_result is not None:
             return nearest_result
         result = resize(_cast_float_numpy(img, np.float32), dsize, fx, fy, interpolation)
         return _cast_float_numpy(result, np.float16)
-
-    dsize = _resolve_resize_dsize(img.shape, dsize, fx, fy)
 
     num_channels = get_num_channels(img)
     is_downscale = dsize[0] < img.shape[1] or dsize[1] < img.shape[0]
