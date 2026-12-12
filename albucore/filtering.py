@@ -21,6 +21,7 @@ from albucore.utils import (
 )
 
 _MACOS_FLOAT32_BOX_BLUR_MIN_ELEMENTS = 20_480
+_FLOAT16_INFINITY_BITS = 0x7C00
 _LINUX_FLOAT32_BOX_BLUR_MIN_ELEMENTS = 230_400
 _SEPARABLE_FLOAT32_CONVOLVE_MIN_ELEMENTS = {
     (3, 7): 921_600,
@@ -43,6 +44,8 @@ _LINUX_SEPARABLE_FLOAT32_CONVOLVE_MIN_ELEMENTS = (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from numpy.typing import NDArray
 
     from albucore._types import ImageArrayT
@@ -71,6 +74,22 @@ def _identity_morphology_copy(
     else:
         identity = np.count_nonzero(kernel) == 1 and kernel[kernel.shape[0] // 2, kernel.shape[1] // 2] != 0
     return cast("ImageArrayT", image.copy(order="C")) if identity else None
+
+
+def _morphology_float16_nonnegative(
+    img: ImageArrayT,
+    kernel: NDArray[Any],
+    operation: Callable[..., np.ndarray],
+) -> ImageArrayT | None:
+    """Filter non-negative finite or +inf float16 data as CV_16U when center-active kernel prevents border sentinels."""
+    if img.dtype != np.float16 or img.size == 0 or kernel[kernel.shape[0] // 2, kernel.shape[1] // 2] == 0:
+        return None
+    bits = img.view(np.uint16)
+    if bits.max() > _FLOAT16_INFINITY_BITS:
+        return None
+    destination = np.empty_like(bits, order="C") if img.shape[-1] == 1 else None
+    result = operation(bits, kernel, dst=destination, iterations=1)
+    return cast("ImageArrayT", result.view(np.float16))
 
 
 def _separable_float32_min_elements(channels: int, ksize: int) -> int | None:
@@ -203,6 +222,9 @@ def erode(img: ImageArrayT, kernel: NDArray[Any]) -> ImageArrayT:
     if identity_result is not None:
         return identity_result
     if img.dtype.type is np.float16:
+        fast_result = _morphology_float16_nonnegative(img, kernel, cv2.erode)
+        if fast_result is not None:
+            return fast_result
         working = _opencv_working_image(img, copy=False)
         cv2.erode(working, kernel, dst=working, iterations=1)
         return cast("ImageArrayT", convert_dtype(working, cast("np.dtype[np.float16]", img.dtype)))
@@ -230,6 +252,9 @@ def dilate(img: ImageArrayT, kernel: NDArray[Any]) -> ImageArrayT:
     if identity_result is not None:
         return identity_result
     if img.dtype.type is np.float16:
+        fast_result = _morphology_float16_nonnegative(img, kernel, cv2.dilate)
+        if fast_result is not None:
+            return fast_result
         working = _opencv_working_image(img, copy=False)
         cv2.dilate(working, kernel, dst=working, iterations=1)
         return cast("ImageArrayT", convert_dtype(working, cast("np.dtype[np.float16]", img.dtype)))
