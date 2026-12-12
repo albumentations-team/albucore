@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import torch
 
 from albucore import normalize_per_image
 
@@ -151,3 +152,40 @@ def test_normalize_non_native_byte_order(output_mode, dtype, normalization, shap
     if output_mode != "alias":
         assert foreign.tobytes() == source_bytes
         assert not np.shares_memory(result, foreign)
+
+
+@pytest.mark.parametrize("normalization", ["min_max", "min_max_per_channel"])
+@pytest.mark.parametrize(("shape", "layout"), [((4, 3, 12, 16), "NCHW"), ((2, 3, 4, 12, 16), "NCDHW")])
+@pytest.mark.parametrize("output_mode", ["allocate", "output", "alias"])
+def test_adaptive_tensor_batch_minmax_edge_cases(normalization, shape, layout, output_mode):
+    rng = np.random.default_rng(365)
+    base = rng.uniform(-1.0, 1.0, shape).astype(np.float32)
+    base[0] = 0.0
+    base[0, 0] = -0.0
+    base[1, 0] = 3.25
+    if shape[0] > 2:
+        base[2] = 1.0 + rng.uniform(0.0, 1e-7, shape[1:]).astype(np.float32)
+    tensor = torch.from_numpy(base).contiguous()
+    before = tensor.clone()
+    destination = tensor if output_mode == "alias" else torch.empty_like(tensor) if output_mode == "output" else None
+
+    expected = torch.stack(
+        [
+            torch.from_numpy(
+                normalize_per_image(np.moveaxis(item.numpy(), 0, -1), normalization),
+            ).movedim(-1, 0)
+            for item in before
+        ],
+    )
+
+    result = normalize_per_image(tensor, normalization, out=destination, layout=layout)
+
+    assert result.shape == shape
+    assert result.dtype == torch.float32
+    if destination is not None:
+        assert result is destination
+    if output_mode != "alias":
+        torch.testing.assert_close(tensor, before, rtol=0, atol=0)
+    np.testing.assert_allclose(result.numpy(), expected.numpy(), rtol=1e-6, atol=1e-6)
+    np.testing.assert_array_equal(result[0].numpy(), 0.0)
+    assert not np.signbit(result[0, 0].numpy()).any()
