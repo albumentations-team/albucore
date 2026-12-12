@@ -1311,6 +1311,8 @@ def _tensor_pointwise(
 
 def _is_all_zero_param(x: _PreparedValue) -> bool:
     if isinstance(x, np.ndarray):
+        if x.flags.c_contiguous and np.any(x.reshape(-1)[:256]):
+            return False
         return not np.any(x)
     return float(x) == 0.0
 

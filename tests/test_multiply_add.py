@@ -227,3 +227,48 @@ def test_multiply_add_float16_inexact_scalars_switch_to_torch_at_platform_thresh
         spacing = np.spacing(np.maximum(product, np.abs(numpy_result))).astype(np.float32)
         difference = np.abs(numpy_result.astype(np.float32) - torch_result.astype(np.float32))
         assert np.all(difference <= spacing)
+
+
+@pytest.mark.parametrize("case", ["all_zero", "signed_zero", "late_nonzero", "strided_late_nonzero"])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_img", "out_factor", "out_value"])
+def test_multiply_add_zero_scan_edge_cases(case: str, output_mode: str) -> None:
+    shape = (24, 32, 3)
+    rng = np.random.default_rng(346)
+    img = rng.uniform(-2.0, 2.0, shape).astype(np.float32)
+    img[0, 0, 0] = np.inf
+    img[0, 1, 0] = -np.inf
+
+    if case == "all_zero":
+        factor = np.zeros(shape, dtype=np.float32)
+        value = np.zeros(shape, dtype=np.float32)
+    elif case == "signed_zero":
+        factor = np.full(shape, -0.0, dtype=np.float32)
+        value = np.full(shape, -0.0, dtype=np.float32)
+    elif case == "late_nonzero":
+        factor = np.zeros(shape, dtype=np.float32)
+        value = np.zeros(shape, dtype=np.float32)
+        factor[-1, -1, -1] = 0.5
+        value[-1, -2, -1] = 1.25
+    else:
+        factor_full = np.zeros((shape[0], shape[1] * 2, shape[2]), dtype=np.float32)
+        value_full = np.zeros_like(factor_full)
+        factor_full[-1, -2, -1] = 0.5
+        value_full[-1, -4, -1] = 1.25
+        factor = factor_full[:, ::2]
+        value = value_full[:, ::2]
+
+    expected = np.zeros_like(img) if case in ("all_zero", "signed_zero") else img * factor + value
+    if output_mode == "out_img":
+        out = img
+    elif output_mode == "out_factor":
+        out = factor
+    elif output_mode == "out_value":
+        out = value
+    else:
+        out = None
+
+    result = multiply_add(img, factor, value, out=out)
+
+    if out is not None:
+        assert result is out
+    np.testing.assert_array_equal(result, expected)
