@@ -127,7 +127,6 @@ def _apply_per_channel_uint8_luts(
 
 
 def _tensor_shared_uint8_lut(img: torch.Tensor, lut: NDArray[np.uint8], *, out: torch.Tensor | None) -> torch.Tensor:
-    # StringZilla writes through NumPy views, so signal those mutations to autograd.
     if out is None:
         if (
             _TENSOR_SHARED_LUT_DIRECT_SUPPORTED
@@ -151,7 +150,6 @@ def _tensor_shared_uint8_lut(img: torch.Tensor, lut: NDArray[np.uint8], *, out: 
             sz.translate(memoryview(cast("Any", view)), memoryview(cast("Any", lut)), inplace=True)
         else:
             apply_uint8_lut(view, lut, out=view)
-        torch.autograd.graph.increment_version(img)
         return img
     if out.is_contiguous():
         if (
@@ -166,7 +164,6 @@ def _tensor_shared_uint8_lut(img: torch.Tensor, lut: NDArray[np.uint8], *, out: 
                 memoryview(cast("Any", lut)),
                 out=memoryview(cast("Any", destination)),
             )
-            torch.autograd.graph.increment_version(out)
             return out
         out.copy_(img)
         view = out.numpy()
@@ -236,8 +233,6 @@ def apply_uint8_lut(
         if tensor_out is not None:
             output_view = image_view if tensor_out is img else tensor_to_numpy_channel_last(tensor_out, layout)
         result = _apply_per_channel_uint8_luts(image_view, lut, out=output_view)
-        if tensor_out is not None:
-            torch.autograd.graph.increment_version(tensor_out)
         return numpy_to_tensor_layout(result, cast("TensorLayout", layout)) if tensor_out is None else tensor_out
     if lut.ndim != 1:
         return _apply_per_channel_uint8_luts(img, lut, out=cast("NDArray[np.uint8] | None", out))

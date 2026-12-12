@@ -35,8 +35,9 @@ requires an explicit user request.
 
 - Same-dtype speed, memory, and correctness acceptance applies independently on Linux x86-64 and macOS ARM64.
   Float16/float32 comparisons are mandatory diagnostics; same-dtype measurements decide acceptance.
-- Public Tensor routes are eager CPU paths: no autograd recording inside the primitive, no `torch.compile`, no
-  device routes, and no graph-preserving fallbacks or benchmark candidates for them.
+- Public Tensor routes are eager CPU paths: Albucore does not use autograd and nothing is differentiated.
+  Never call `torch.autograd`, `torch.autograd.graph.increment_version`, or track Tensor version counters, and do
+  not add `torch.compile`, device routes, or graph-preserving fallbacks or benchmark candidates for them.
 - Tensor layouts are explicit and independent of NumPy layouts. Do not infer `NCHW` versus `CDHW` from shape sizes.
 - `warp_affine3d` and `remap3d` accept rank-4 `CDHW` volumes and rank-5 `NCDHW` batches; one matrix or grid is shared
   across the batch. Caller-prevalidated 3D routers keep validation out of the hot path; do not add it back.

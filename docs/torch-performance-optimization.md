@@ -11,7 +11,7 @@ in the [canonical performance guide](performance-optimization.md). The 2026-10-3
 macOS ARM64 and `2.15.0+cpu` on Linux x86-64. The `>=2.14.1` runtime minimum does not select the acceptance version;
 check the resolved environment before testing.
 
-The current Albucore scope is eager CPU execution without autograd through the primitive or `torch.compile`. NumPy inputs use Albucore channel-last layouts and Tensor inputs declare their own channel-first layout. AlbumentationsX validates CPU placement, layout, strides, autograd state, and parameter ranges before caller-prevalidated 3D primitives run. Do not repeat those checks in their hot paths.
+The current Albucore scope is eager CPU execution without autograd or `torch.compile`. Nothing in Albucore is differentiated: do not call `torch.autograd`, `torch.autograd.graph.increment_version`, or track Tensor version counters in runtime code, tests, or benchmarks. NumPy inputs use Albucore channel-last layouts and Tensor inputs declare their own channel-first layout. AlbumentationsX validates CPU placement, layout, strides, autograd state, and parameter ranges before caller-prevalidated 3D primitives run. Do not repeat those checks in their hot paths.
 
 `warp_affine3d` and `remap3d` accept a single rank-4 volume or rank-5 batch: NumPy `DHWC`/`NDHWC` and Tensor
 `CDHW`/`NCDHW`. Each batch call reuses one matrix or grid across its items. Other 3D routers currently receive one

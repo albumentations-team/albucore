@@ -527,21 +527,6 @@ def test_exp_small_contiguous_arrays_use_opencv_from_the_platform_minimum(
         assert calls[0] == (np.float16 if linux and dtype == np.float16 else np.float32)
 
 
-def test_tensor_exp_numpy_bridge_bumps_the_version_counter_of_the_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _tensor_exp_spy(monkeypatch, {torch.float32: 1})
-    weight = torch.full((3, 4, 5), 2.0, requires_grad=True)
-    image = torch.rand(3, 4, 5)
-    product = image * weight  # saves image for backward
-    version = image._version
-
-    ac.exp(image, out=image)
-
-    assert calls == [1]
-    assert image._version > version
-    with pytest.raises(RuntimeError, match="modified by an inplace operation"):
-        product.sum().backward()
-
-
 @pytest.mark.parametrize("output_mode", ["allocate", "out_contiguous", "out_strided"])
 def test_sqrt_uint8_tensor_all_bytes_and_strided_out(
     monkeypatch: pytest.MonkeyPatch,
