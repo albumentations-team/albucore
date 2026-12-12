@@ -191,6 +191,11 @@ def _adaptive_uint8(
     elif channels == 1:
         lower_value, upper_value = np.min(img), np.max(img)
         table = (values - lower_value) / (upper_value - lower_value + DEFAULT_EPS)
+    elif img.flags.c_contiguous and img.size:
+        pixels = img.reshape(-1, channels)
+        lower = cv2.reduce(pixels, 0, cv2.REDUCE_MIN).astype(np.float32).reshape(1, 1, channels)
+        upper = cv2.reduce(pixels, 0, cv2.REDUCE_MAX).astype(np.float32).reshape(1, 1, channels)
+        table = (values.reshape(-1, 1, 1) - lower) / (upper - lower + DEFAULT_EPS)
     else:
         axes = tuple(range(img.ndim - 1))
         lower = np.min(img, axis=axes).astype(np.float32).reshape(1, 1, channels)
