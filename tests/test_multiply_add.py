@@ -272,3 +272,82 @@ def test_multiply_add_zero_scan_edge_cases(case: str, output_mode: str) -> None:
     if out is not None:
         assert result is out
     np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    ("shape", "control_case"),
+    [
+        ((16, 24, 3), "inexact_f32_vectors"),
+        ((12, 16, 9), "inexact_f32_vectors"),
+        ((4, 12, 16, 3), "inexact_f32_vectors"),
+        ((16, 24, 3), "f16_vectors_small"),
+        ((16, 24, 3), "vector_factor_scalar_value"),
+        ((16, 24, 3), "scalar_factor_vector_value"),
+        ((16, 24, 3), "zero_and_subnormal"),
+        ((16, 24, 3), "large_controls"),
+        ((16, 24, 1), "single_channel"),
+    ],
+)
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "strided_img", "strided_out"])
+def test_multiply_add_float16_channel_vector_rows(
+    shape: tuple[int, ...],
+    control_case: str,
+    output_mode: str,
+) -> None:
+    rng = np.random.default_rng(345)
+    img = rng.uniform(-2.0, 2.0, shape).astype(np.float16)
+    channels = shape[-1]
+
+    if control_case == "inexact_f32_vectors":
+        factor: float | np.ndarray = np.linspace(0.3, 1.7, channels, dtype=np.float32)
+        value: float | np.ndarray = np.linspace(-0.7, 0.9, channels, dtype=np.float32)
+    elif control_case == "f16_vectors_small":
+        factor = np.linspace(0.5, 1.5, channels, dtype=np.float16)
+        value = np.linspace(-0.5, 0.5, channels, dtype=np.float16)
+    elif control_case == "vector_factor_scalar_value":
+        factor = np.array([1.1, 0.9, 1.3], dtype=np.float32)
+        value = 0.25
+    elif control_case == "scalar_factor_vector_value":
+        factor = 1.15
+        value = np.array([-0.1, 0.0, 0.3], dtype=np.float32)
+    elif control_case == "zero_and_subnormal":
+        img[..., 0] = np.float16(6e-8)
+        factor = np.array([0.0, 1.0, 2.0], dtype=np.float32)
+        value = np.array([0.0, -0.0, 1e-5], dtype=np.float32)
+    elif control_case == "large_controls":
+        factor = np.array([1e4, 65504.0, 1.0], dtype=np.float32)
+        value = np.array([1.0, 1e4, 65504.0], dtype=np.float32)
+    else:
+        factor = np.array([1.1], dtype=np.float32)
+        value = np.array([-0.2], dtype=np.float32)
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        product = np.empty_like(img)
+        np.multiply(img, factor, dtype=np.float32, out=product, casting="unsafe")
+        expected = np.empty_like(img)
+        np.add(product, value, dtype=np.float32, out=expected, casting="unsafe")
+
+    if output_mode == "strided_img":
+        img_buf = np.empty((*shape[:-2], shape[-2] * 2, channels), dtype=np.float16)
+        img_buf[..., ::2, :] = img
+        img_in = img_buf[..., ::2, :]
+        out = None
+    elif output_mode == "strided_out":
+        img_in = img
+        out_buf = np.empty((*shape[:-2], shape[-2] * 2, channels), dtype=np.float16)
+        out = out_buf[..., ::2, :]
+    elif output_mode == "out_separate":
+        img_in = img
+        out = np.empty_like(img)
+    elif output_mode == "out_img":
+        img_in = img.copy()
+        out = img_in
+    else:
+        img_in = img
+        out = None
+
+    result = multiply_add(img_in, factor, value, out=out)
+
+    if out is not None:
+        assert result is out
+    np.testing.assert_array_equal(result, expected)

@@ -1385,6 +1385,10 @@ def _multiply_add_half(
         and numkong_value is not None
     ):
         return _scale_numkong(img, numkong_factor, numkong_value, out=out)
+    if _MACOS_ARM64 and img.shape[-1] != 1 and (isinstance(factor, np.ndarray) or isinstance(value, np.ndarray)):
+        rows_result = _multiply_add_float16_rows(img, factor, value, out=out)
+        if rows_result is not None:
+            return rows_result
     result = multiply_add_float16_torch(
         img,
         factor,
@@ -1394,6 +1398,10 @@ def _multiply_add_half(
     )
     if result is not None:
         return result
+    if not _MACOS_ARM64 and img.shape[-1] != 1 and (isinstance(factor, np.ndarray) or isinstance(value, np.ndarray)):
+        rows_result = _multiply_add_float16_rows(img, factor, value, out=out)
+        if rows_result is not None:
+            return rows_result
     target = (
         out if out is not None and not isinstance(value, np.ndarray) and not abs(float(value)) > _FLOAT32_MAX else None
     )
@@ -1404,6 +1412,36 @@ def _multiply_add_half(
             return result
     del product
     return _cast_float_numpy(_multiply_add_numpy(img, factor, value), np.float16, out=out)
+
+
+def _multiply_add_float16_rows(
+    image: NDArray[np.float16],
+    factor: float | np.ndarray,
+    value: float | np.ndarray,
+    *,
+    out: NDArray[np.float16] | None,
+) -> NDArray[np.float16] | None:
+    """Fuse channel-vector controls over contiguous C>1 half rows with two-rounding float32->float16 arithmetic."""
+    channels = image.shape[-1]
+    if not image.flags.c_contiguous or (out is not None and not out.flags.c_contiguous):
+        return None
+    width = image.shape[-2]
+    tiled: list[float | np.ndarray] = []
+    for control in (factor, value):
+        if isinstance(control, np.ndarray):
+            if control.dtype not in _FLOAT32_COMPATIBLE_OPERAND_DTYPES or control.shape != (channels,):
+                return None
+            tiled.append(np.tile(control, width))
+        elif isinstance(control, (float, int)) and -_FLOAT32_MAX <= float(control) <= _FLOAT32_MAX:
+            tiled.append(float(control))
+        else:
+            return None
+    rows = image.reshape(-1, width * channels)
+    output = np.empty_like(rows) if out is None else out.reshape(rows.shape)
+    with np.errstate(over="ignore", invalid="ignore"):
+        np.multiply(rows, cast("Any", tiled[0]), dtype=np.float32, out=output, casting="unsafe")
+        np.add(output, cast("Any", tiled[1]), dtype=np.float32, out=output, casting="unsafe")
+    return out if out is not None else output.reshape(image.shape)
 
 
 def _multiply_add_float32_rows(
