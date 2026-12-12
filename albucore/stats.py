@@ -571,6 +571,10 @@ def _mean_std_per_channel_float64(
     eps: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     axes = _per_channel_spatial_axes(arr)
+    if _NUMPY_STD_MEAN_SUPPORTED:
+        mean_keepdims = np.asarray(np.mean(arr, axis=axes, dtype=np.float64, keepdims=True), dtype=np.float64)
+        std_values = np.asarray(np.std(arr, axis=axes, dtype=np.float64, mean=mean_keepdims) + eps, dtype=np.float64)
+        return mean_keepdims.reshape(arr.shape[-1]), std_values
     mean_values = np.asarray(np.mean(arr, axis=axes, dtype=np.float64), dtype=np.float64)
     std_values = np.asarray(np.std(arr, axis=axes, dtype=np.float64) + eps, dtype=np.float64)
     return mean_values, std_values
@@ -684,6 +688,11 @@ def _mean_std_global_float16_fallback(
     arr: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32],
     eps: float,
 ) -> tuple[float, float]:
+    if _NUMPY_STD_MEAN_SUPPORTED:
+        mean_keepdims = np.asarray(np.mean(arr, dtype=np.float64, keepdims=True), dtype=np.float64)
+        mean_value = float(mean_keepdims.reshape(())[()])
+        std_value = float(np.std(arr, dtype=np.float64, mean=mean_keepdims)) + eps
+        return mean_value, std_value
     mean_value = float(np.mean(arr, dtype=np.float64))
     std_value = float(np.std(arr, dtype=np.float64)) + eps
     return mean_value, std_value
@@ -963,8 +972,13 @@ def _mean_std_per_channel(
     if arr.ndim == 3 and not keepdims and axes == spatial_axes and arr.shape[-1] <= MAX_OPENCV_WORKING_CHANNELS:
         return _mean_std_per_channel_float32(cast("NDArray[np.float32]", arr), eps)
 
-    m = arr.mean(axis=axes, dtype=np.float64, keepdims=keepdims)
-    st = arr.std(axis=axes, dtype=np.float64, keepdims=keepdims) + eps
+    if _NUMPY_STD_MEAN_SUPPORTED:
+        mean_keepdims = arr.mean(axis=axes, dtype=np.float64, keepdims=True)
+        st = arr.std(axis=axes, dtype=np.float64, keepdims=keepdims, mean=mean_keepdims) + eps
+        m = mean_keepdims if keepdims else np.squeeze(mean_keepdims, axis=axes)
+    else:
+        m = arr.mean(axis=axes, dtype=np.float64, keepdims=keepdims)
+        st = arr.std(axis=axes, dtype=np.float64, keepdims=keepdims) + eps
     return m, st
 
 
