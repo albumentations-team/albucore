@@ -241,7 +241,6 @@ def _adaptive_tensor_batch_float32(
     np.clip(result, lower, upper, out=result)
     if out is None:
         return torch.from_numpy(result)
-    torch.autograd.graph.increment_version(out)
     return out
 
 
@@ -783,7 +782,6 @@ def _normalize_uint8_tensor_storage(
     if out is None:
         return torch.from_numpy(cv2.LUT(rows, table).reshape(img.shape))
     cv2.LUT(rows, table, dst=out.numpy().reshape(rows.shape))
-    torch.autograd.graph.increment_version(out)
     return out
 
 
