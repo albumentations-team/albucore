@@ -164,11 +164,13 @@ def box_blur(img: ImageArrayT, ksize: int) -> ImageArrayT:
 
     Images use HWC with an explicit trailing channel, including C=1.
     """
+    if ksize <= 1:
+        return cast("ImageArrayT", img.copy(order="C"))
     if img.shape[-1] > _MAX_OPENCV_CHANNELS:
         return cast("ImageArrayT", maybe_process_in_chunks(box_blur, ksize=ksize)(img))
-    if img.dtype == np.uint8 and ksize > 1:
+    if img.dtype == np.uint8:
         return cast("ImageArrayT", cv2.blur(img, (ksize, ksize), dst=np.empty_like(img, order="C")))
-    if img.dtype == np.float32 and ksize > 1 and img.flags.c_contiguous:
+    if img.dtype == np.float32 and img.flags.c_contiguous:
         channels = img.shape[-1]
         macos_route = _MACOS_ARM64 and img.size >= _MACOS_FLOAT32_BOX_BLUR_MIN_ELEMENTS
         linux_route = _LINUX_X86_64 and channels > 1 and img.size >= _LINUX_FLOAT32_BOX_BLUR_MIN_ELEMENTS

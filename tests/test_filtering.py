@@ -364,3 +364,44 @@ def test_unsharp_selection_near_threshold(channels: int, threshold: int) -> None
 
     expected = _reference(image, "unsharp_mask", threshold=threshold)
     np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float16, np.float32])
+@pytest.mark.parametrize("channels", [1, 3, 9])
+@pytest.mark.parametrize("layout", ["contiguous", "strided", "negative", "readonly"])
+def test_box_blur_ksize_one_returns_independent_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: type[np.generic],
+    channels: int,
+    layout: str,
+) -> None:
+    image = _source(dtype, channels, "contiguous")
+    if dtype != np.uint8:
+        image[0, 0, 0] = dtype(-0.0)
+        image[0, 1, 0] = dtype(np.inf)
+        image[1, 0, 0] = dtype(-np.inf)
+    if layout == "strided":
+        image = image[:, ::2]
+    elif layout == "negative":
+        image = image[:, ::-1]
+    elif layout == "readonly":
+        image.flags.writeable = False
+    original = image.tobytes()
+
+    def fail_blur(*args: object, **kwargs: object) -> None:
+        pytest.fail("ksize=1 box_blur called OpenCV")
+
+    monkeypatch.setattr(cv2, "blur", fail_blur)
+
+    result = core.box_blur(image, 1)
+
+    unsigned = {np.dtype(np.uint8): np.uint8, np.dtype(np.float16): np.uint16, np.dtype(np.float32): np.uint32}[
+        image.dtype
+    ]
+    np.testing.assert_array_equal(result.view(unsigned), image.copy(order="C").view(unsigned))
+    assert result.dtype == image.dtype
+    assert result.shape == image.shape
+    assert result.flags.c_contiguous
+    assert result.flags.writeable
+    assert not np.shares_memory(result, image)
+    assert image.tobytes() == original
