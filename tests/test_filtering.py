@@ -405,3 +405,44 @@ def test_box_blur_ksize_one_returns_independent_copy(
     assert result.flags.writeable
     assert not np.shares_memory(result, image)
     assert image.tobytes() == original
+
+
+@pytest.mark.parametrize("operation", ["erode", "dilate"])
+@pytest.mark.parametrize("channels", [1, 3, 9])
+@pytest.mark.parametrize("kernel_kind", ["ones", "cross", "sparse_corner", "all_zeros"])
+@pytest.mark.parametrize("sign_mode", ["nonnegative", "mixed_sign", "negative_zero"])
+def test_morphology_float16_nonnegative_matches_float32_bits(
+    operation: str,
+    channels: int,
+    kernel_kind: str,
+    sign_mode: str,
+) -> None:
+    rng = np.random.default_rng(340)
+    image = rng.uniform(0.0, 4.0, (11, 13, channels)).astype(np.float16)
+    image[0, 0, 0] = np.float16(0.0)
+    image[0, 1, 0] = np.array([0x0001], dtype=np.uint16).view(np.float16)[0]  # smallest subnormal
+    image[1, 0, 0] = np.float16(np.inf)
+    if sign_mode == "mixed_sign":
+        image[2, 2, 0] = np.float16(-0.5)
+    elif sign_mode == "negative_zero":
+        image[2, 2, 0] = np.float16(-0.0)
+
+    if kernel_kind == "ones":
+        kernel = np.ones((3, 3), dtype=np.uint8)
+    elif kernel_kind == "cross":
+        kernel = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
+    elif kernel_kind == "sparse_corner":
+        kernel = np.zeros((3, 3), dtype=np.uint8)
+        kernel[0, 0] = 1
+    else:
+        kernel = np.zeros((3, 3), dtype=np.uint8)
+
+    expected = getattr(core, operation)(image.astype(np.float32), kernel).astype(np.float16)
+    actual = getattr(core, operation)(image, kernel)
+
+    assert actual.dtype == np.float16
+    assert actual.shape == image.shape
+    assert actual.flags.c_contiguous
+    assert actual.flags.writeable
+    assert not np.shares_memory(actual, image)
+    np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
