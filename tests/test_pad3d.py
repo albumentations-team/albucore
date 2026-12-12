@@ -228,3 +228,15 @@ def test_pad3d_singleton_fill_tuple_matches_scalar_across_dtypes_and_layouts(
             np.dtype(np.float32): np.uint32,
         }[tuple_result.dtype]
         np.testing.assert_array_equal(tuple_result.view(unsigned), scalar_result.view(unsigned))
+
+
+def test_pad3d_non_native_float32_singleton_tuple_routes_via_numpy(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    pad3d_mod = importlib.import_module("albucore.pad3d")
+
+    monkeypatch.setattr(pad3d_mod, "_TORCH_MIN_ELEMENTS", 1)
+    monkeypatch.setattr(pad3d_mod, "_LINUX_X86_64", False)
+    volume = np.arange(8 * 8 * 8, dtype=">f4").reshape(8, 8, 8, 1)
+    result = pad3d(volume, (1, 1, 1, 1, 1, 1), (1.75,))
+    np.testing.assert_array_equal(result, _pad3d_reference(volume, (1, 1, 1, 1, 1, 1), 1.75))

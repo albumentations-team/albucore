@@ -146,6 +146,7 @@ def _numpy_pad_use_torch(volume: np.ndarray) -> bool:
     return (
         torch_is_faster
         and volume.flags.writeable
+        and volume.dtype.isnative
         and all(stride >= 0 and stride % volume.itemsize == 0 for stride in volume.strides)
     )
 
