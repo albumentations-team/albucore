@@ -1300,3 +1300,36 @@ def test_copy_make_border_per_channel_values_match_per_plane_opencv(
         assert result is dst
     assert result.dtype == image.dtype
     np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("channels", [1, 3, 9])
+@pytest.mark.parametrize(("fx", "fy"), [(0.75, 0.75), (0.6, 0.71), (1.4, 0.6)])
+@pytest.mark.parametrize("layout", ["contiguous", "crop", "negative", "one_row", "one_col"])
+def test_resize_float16_nearest_scale_factor_matches_float32_and_preserves_bits(
+    channels: int,
+    fx: float,
+    fy: float,
+    layout: str,
+) -> None:
+    rng = np.random.default_rng(341)
+    if layout == "one_row":
+        image = rng.uniform(-1, 1, (1, 11, channels)).astype(np.float16)
+    elif layout == "one_col":
+        image = rng.uniform(-1, 1, (11, 1, channels)).astype(np.float16)
+    else:
+        base = rng.uniform(-1, 1, (19, 23, channels)).astype(np.float16)
+        if layout == "crop":
+            image = base[2:17, 3:21]
+        elif layout == "negative":
+            image = base[:, ::-1]
+        else:
+            image = base
+
+    expected = resize(image.astype(np.float32), (0, 0), fx=fx, fy=fy, interpolation=cv2.INTER_NEAREST).astype(
+        np.float16,
+    )
+    actual = resize(image, (0, 0), fx=fx, fy=fy, interpolation=cv2.INTER_NEAREST)
+
+    assert actual.dtype == np.float16
+    assert actual.shape == expected.shape
+    np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
