@@ -867,3 +867,27 @@ def test_float32_per_channel_std_keeps_other_channels_finite(keepdims):
         values = np.asarray(values).reshape(-1)
         assert np.isfinite(values).all()
         np.testing.assert_allclose(values, expected, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("shape", [(128, 160, 1), (128, 160, 3), (128, 160, 9), (1, 16, 3), (16, 1, 3)])
+@pytest.mark.parametrize("readonly", [False, True])
+def test_reduce_sum_float16_per_channel_keepdims_matches_parity(
+    shape: tuple[int, ...],
+    readonly: bool,
+) -> None:
+    rng = np.random.default_rng(342)
+    image = rng.uniform(-4.0, 4.0, shape).astype(np.float16)
+    if shape[0] >= 2:
+        image[0, 0] = np.float16(65504.0)
+        image[1, 0] = np.float16(-65504.0)
+    if readonly:
+        image.flags.writeable = False
+
+    squeezed = reduce_sum(image, "per_channel", keepdims=False)
+    kept = reduce_sum(image, "per_channel", keepdims=True)
+    expected = image.sum(axis=(0, 1), dtype=np.float64, keepdims=True)
+
+    assert kept.dtype == np.float64
+    assert kept.shape == (1, 1, shape[-1])
+    np.testing.assert_allclose(kept, expected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(kept.reshape(-1), squeezed, rtol=1e-12, atol=1e-12)
