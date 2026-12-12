@@ -307,3 +307,47 @@ def test_macos_uint8_to_float16_out_divides_with_full_scale_for_any_destination_
 
     assert result is out
     np.testing.assert_array_equal(result, _uint8_to_float_reference(image, np.float16, max_value))
+
+
+@pytest.mark.parametrize("container", ["numpy", "tensor"])
+@pytest.mark.parametrize("layout", ["contiguous", "strided", "readonly"])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_contiguous", "out_strided"])
+def test_convert_dtype_unit_scale_uint8_to_float16_all_bytes_and_layouts(
+    container: str,
+    layout: str,
+    output_mode: str,
+) -> None:
+    if container == "tensor" and layout == "readonly":
+        pytest.skip("torch.Tensor has no readonly flag")
+    all_bytes = np.resize(np.arange(256, dtype=np.uint8), (64, 128, 3))
+    image = all_bytes[:, ::2] if layout == "strided" else all_bytes.copy()
+    if layout == "readonly":
+        image.flags.writeable = False
+    expected = image.astype(np.float16)
+
+    if container == "tensor":
+        tensor = torch.from_numpy(image).permute(2, 0, 1)
+        if layout == "contiguous":
+            tensor = tensor.contiguous()
+        out_tensor = None
+        if output_mode == "out_contiguous":
+            out_tensor = torch.empty(tensor.shape, dtype=torch.float16)
+        elif output_mode == "out_strided":
+            out_tensor = torch.empty((*tensor.shape[:-1], tensor.shape[-1] * 2), dtype=torch.float16)[..., ::2]
+        result_tensor = convert_dtype(tensor, np.float16, max_value=1, out=out_tensor)
+        if out_tensor is not None:
+            assert result_tensor is out_tensor
+        assert result_tensor.dtype == torch.float16
+        np.testing.assert_array_equal(result_tensor.permute(1, 2, 0).numpy().view(np.uint16), expected.view(np.uint16))
+        return
+
+    out_array = None
+    if output_mode == "out_contiguous":
+        out_array = np.empty(image.shape, dtype=np.float16)
+    elif output_mode == "out_strided":
+        out_array = np.empty((image.shape[0], image.shape[1] * 2, image.shape[2]), dtype=np.float16)[:, ::2]
+    result_array = convert_dtype(image, np.float16, max_value=1, out=out_array)
+    if out_array is not None:
+        assert result_array is out_array
+    assert result_array.dtype == np.float16
+    np.testing.assert_array_equal(result_array.view(np.uint16), expected.view(np.uint16))
