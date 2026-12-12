@@ -5,19 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import platform
 import sys
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-    os.environ[variable] = "1"
-
+from benchmark_threads import configure_libraries
 import cv2
 import numpy as np
 import torch
@@ -103,9 +96,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.repeats < 1 or args.warmup < 0:
         parser.error("repeats must be positive and warmup non-negative")
-    torch.set_num_threads(1)
-    torch.set_num_interop_threads(1)
-    cv2.setNumThreads(0)
+    configure_libraries(torch, cv2)
 
     rng = np.random.default_rng(9917)
     rows = []

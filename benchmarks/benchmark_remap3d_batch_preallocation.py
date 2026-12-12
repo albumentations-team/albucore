@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
-import os
 import platform
 import statistics
 import subprocess
@@ -15,15 +14,13 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-    os.environ[variable] = "1"
-
+from benchmark_threads import THREAD_COUNT, configure_libraries
 import cv2
 import numpy as np
 import torch
-from benchmark_threads import THREAD_COUNT, configure_libraries
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from benchmark_memory import read_rss_kib, reset_peak_rss_kib
 from benchmark_output import output_path, write_json_atomic
 from timing import bench_paired_wall_ms
 
@@ -171,38 +168,25 @@ def _skip_ineligible_case(
     )
 
 
-def _read_proc_memory_kib() -> tuple[int, int]:
-    status = Path("/proc/self/status").read_text()
-    current_kib = peak_kib = 0
-    for line in status.splitlines():
-        if line.startswith("VmRSS:"):
-            current_kib = int(line.split()[1])
-        elif line.startswith("VmHWM:"):
-            peak_kib = int(line.split()[1])
-    return current_kib, peak_kib
-
-
 def _memory_worker(route: str) -> None:
     volumes, grid = _random_inputs(MEMORY_SHAPE, torch.float32, MEMORY_SHAPE[2:], 9107)
-    with Path("/proc/self/clear_refs").open("w") as handle:
-        handle.write("5")
-    current_before_kib, _ = _read_proc_memory_kib()
+    baseline_kib = reset_peak_rss_kib()
     if route == "stacked":
         result = _stacked_batch_reference(volumes, grid, cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, None)
     else:
         result = _out_grid_sample_batch(volumes, grid, cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, None)
     if result.shape != volumes.shape:
         raise AssertionError(f"{route} returned {tuple(result.shape)}, expected {tuple(volumes.shape)}")
-    _, peak_kib = _read_proc_memory_kib()
+    peak_kib = read_rss_kib("VmHWM")
     print(  # noqa: T201
         json.dumps(
             {
                 "route": route,
                 "shape_ncdhw": list(volumes.shape),
                 "output_elements": int(np.prod(volumes.shape)),
-                "baseline_rss_kib": current_before_kib,
+                "baseline_rss_kib": baseline_kib,
                 "peak_rss_kib": peak_kib,
-                "peak_extra_kib": peak_kib - current_before_kib,
+                "peak_extra_kib": peak_kib - baseline_kib,
             },
         ),
     )

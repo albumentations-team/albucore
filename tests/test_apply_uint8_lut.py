@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
+from itertools import product
+
 import cv2
 import numpy as np
 import pytest
 
 from albucore import apply_uint8_lut, multiply, multiply_add
 from albucore.arithmetic import _apply_lut
-from albucore import multiply_add
 from albucore.utils import clip
-
-
-def _ref_shared(img: np.ndarray, lut: np.ndarray) -> np.ndarray:
-    return lut[img]
 
 
 def _ref_per_channel(img: np.ndarray, luts: np.ndarray) -> np.ndarray:
@@ -21,18 +18,31 @@ def _ref_per_channel(img: np.ndarray, luts: np.ndarray) -> np.ndarray:
     return np.stack([luts[:, 0, i][img[..., i]] for i in range(c)], axis=-1)
 
 
-@pytest.mark.parametrize("shape", [(17, 19, 1), (32, 24, 3), (8, 16, 5), (4, 8, 9)])
-@pytest.mark.parametrize("seed", [0, 1])
+@pytest.mark.parametrize(
+    ("shape", "seed"),
+    [
+        *product([(17, 19, 1), (32, 24, 3), (8, 16, 5), (4, 8, 9)], (0, 1)),
+        *product([(5, 12, 14, 1), (4, 8, 9, 3), (3, 6, 7, 5)], (0, 3)),
+        ((512, 512, 5), 16),
+        ((640, 640, 2), 16),
+        ((128, 128, 3), 16),
+    ],
+)
 def test_apply_uint8_lut_shared_matches_numpy(shape: tuple[int, ...], seed: int) -> None:
     rng = np.random.default_rng(seed)
     img = rng.integers(0, 256, size=shape, dtype=np.uint8)
     lut = rng.integers(0, 256, size=(256,), dtype=np.uint8)
     out = apply_uint8_lut(img, lut)
-    np.testing.assert_array_equal(out, _ref_shared(img, lut))
+    np.testing.assert_array_equal(out, lut[img])
 
 
-@pytest.mark.parametrize("shape", [(11, 13, 3), (6, 7, 5), (4, 5, 9)])
-@pytest.mark.parametrize("seed", [0, 2])
+@pytest.mark.parametrize(
+    ("shape", "seed"),
+    [
+        *product([(11, 13, 3), (6, 7, 5), (4, 5, 9)], (0, 2)),
+        ((5, 10, 11, 3), 11),
+    ],
+)
 def test_apply_uint8_lut_per_channel_matches_numpy(shape: tuple[int, ...], seed: int) -> None:
     rng = np.random.default_rng(seed)
     img = rng.integers(0, 256, size=shape, dtype=np.uint8)
@@ -40,54 +50,6 @@ def test_apply_uint8_lut_per_channel_matches_numpy(shape: tuple[int, ...], seed:
     luts = rng.integers(0, 256, size=(256, 1, c), dtype=np.uint8)
     out = apply_uint8_lut(img, luts)
     np.testing.assert_array_equal(out, _ref_per_channel(img, luts))
-
-
-@pytest.mark.parametrize(
-    "shape",
-    [
-        (5, 12, 14, 1),
-        (4, 8, 9, 3),
-        (3, 6, 7, 5),
-    ],
-)
-@pytest.mark.parametrize("seed", [0, 3])
-def test_apply_uint8_lut_shared_volume_matches_numpy(shape: tuple[int, ...], seed: int) -> None:
-    rng = np.random.default_rng(seed)
-    img = rng.integers(0, 256, size=shape, dtype=np.uint8)
-    lut = rng.integers(0, 256, size=(256,), dtype=np.uint8)
-    out = apply_uint8_lut(img, lut)
-    np.testing.assert_array_equal(out, _ref_shared(img, lut))
-
-
-@pytest.mark.parametrize(
-    "shape",
-    [
-        (5, 10, 11, 3),
-    ],
-)
-def test_apply_uint8_lut_per_channel_volume_matches_numpy(shape: tuple[int, ...]) -> None:
-    rng = np.random.default_rng(11)
-    img = rng.integers(0, 256, size=shape, dtype=np.uint8)
-    c = shape[-1]
-    luts = rng.integers(0, 256, size=(256, 1, c), dtype=np.uint8)
-    out = apply_uint8_lut(img, luts)
-    np.testing.assert_array_equal(out, _ref_per_channel(img, luts))
-
-
-@pytest.mark.parametrize(
-    "shape",
-    [
-        (512, 512, 5),
-        (640, 640, 2),
-        (128, 128, 3),
-    ],
-)
-def test_apply_uint8_lut_shared_large_and_small_hwc_match_numpy(shape: tuple[int, ...]) -> None:
-    rng = np.random.default_rng(16)
-    img = np.ascontiguousarray(rng.integers(0, 256, size=shape, dtype=np.uint8))
-    lut = rng.integers(0, 256, size=(256,), dtype=np.uint8)
-    out = apply_uint8_lut(img, lut)
-    np.testing.assert_array_equal(out, _ref_shared(img, lut))
 
 
 def test_apply_shared_large_hwc_matches_cv2() -> None:
