@@ -206,6 +206,28 @@ def _clip_float16_opencv(
     return result
 
 
+def _clip_tensor(
+    img: torch.Tensor,
+    dtype: np.dtype | type[np.generic] | None,
+    out: torch.Tensor | None,
+) -> torch.Tensor:
+    target_dtype = _TORCH_DTYPES[dtype] if dtype is not None else img.dtype if out is None else out.dtype
+    if img.dtype == torch.uint8 and target_dtype == torch.uint8:
+        if out is None:
+            return img.clone()
+        if out is img:
+            torch.autograd.graph.increment_version(img)
+            return img
+        return out.copy_(img)
+    max_value = MAX_VALUES_BY_DTYPE[dtype] if dtype is not None else 255 if target_dtype == torch.uint8 else 1.0
+    if out is None:
+        tensor_result = img.clamp(0, max_value)
+        return tensor_result if dtype is None else tensor_result.to(dtype=target_dtype)
+    if out is img:
+        return img.clamp_(0, max_value)
+    return torch.clamp(img, 0, max_value, out=out) if out.dtype == img.dtype else out.copy_(img.clamp(0, max_value))
+
+
 @overload
 def clip(img: np.ndarray, dtype: None = None, *, out: ImageArrayT) -> ImageArrayT: ...
 
@@ -299,25 +321,7 @@ def clip(
     Every other value, including infinities, is identical to the NumPy result.
     """
     if isinstance(img, torch.Tensor):
-        # Uint8 is the only supported one-byte image dtype.
-        if out is img:
-            max_value = MAX_VALUES_BY_DTYPE[dtype] if dtype is not None else 255 if img.element_size() == 1 else 1.0
-            img.clamp_(0, max_value)
-            return img
-        tensor_out = None if out is None else cast("torch.Tensor", out)
-        if dtype is None:
-            target = img if tensor_out is None else tensor_out
-            max_value = 255 if target.element_size() == 1 else 1.0
-        else:
-            max_value = MAX_VALUES_BY_DTYPE[dtype]
-        if tensor_out is None:
-            tensor_result = img.clamp(0, max_value)
-            return tensor_result if dtype is None else tensor_result.to(dtype=_TORCH_DTYPES[dtype])
-        if tensor_out.dtype == img.dtype:
-            torch.clamp(img, 0, max_value, out=tensor_out)
-        else:
-            tensor_out.copy_(img.clamp(0, max_value))
-        return tensor_out
+        return _clip_tensor(img, dtype, cast("torch.Tensor | None", out))
     return _clip_numpy(img, dtype, cast("np.ndarray | None", out))
 
 
