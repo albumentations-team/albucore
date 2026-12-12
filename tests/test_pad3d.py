@@ -191,3 +191,52 @@ def test_pad3d_numpy_torch_bridge_lifetime() -> None:
     model(tensor.unsqueeze(0)).sum().backward()
     assert model.weight.grad is not None
     assert torch.all(model.weight.grad > 0)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int16, np.float16, np.float32])
+@pytest.mark.parametrize("fill", [1.75, -0.0])
+@pytest.mark.parametrize("container", ["numpy", "numpy_strided", "tensor"])
+def test_pad3d_singleton_fill_tuple_matches_scalar_across_dtypes_and_layouts(
+    dtype: type[np.generic],
+    fill: float,
+    container: str,
+) -> None:
+    if dtype == np.float16 and container == "tensor" and fill == -0.0:
+        fill = 1.75
+    rng = np.random.default_rng(335)
+    base = rng.integers(0, 64, (8, 12, 16, 3)).astype(dtype)
+    padding = (1, 2, 0, 3, 2, 1)
+    if container == "numpy_strided":
+        volume: np.ndarray | torch.Tensor = base[:, ::2, ::-1]
+    elif container == "tensor":
+        volume = torch.from_numpy(base).permute(3, 0, 1, 2).contiguous()
+    else:
+        volume = base
+
+    scalar_result = pad3d(volume, padding, fill)
+    tuple_result = pad3d(volume, padding, (fill,))
+
+    if isinstance(volume, torch.Tensor):
+        assert isinstance(tuple_result, torch.Tensor)
+        torch.testing.assert_close(tuple_result, scalar_result, rtol=0, atol=0)
+    else:
+        assert isinstance(tuple_result, np.ndarray)
+        unsigned = {
+            np.dtype(np.uint8): np.uint8,
+            np.dtype(np.int16): np.uint16,
+            np.dtype(np.float16): np.uint16,
+            np.dtype(np.float32): np.uint32,
+        }[tuple_result.dtype]
+        np.testing.assert_array_equal(tuple_result.view(unsigned), scalar_result.view(unsigned))
+
+
+def test_pad3d_non_native_float32_singleton_tuple_routes_via_numpy(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    pad3d_mod = importlib.import_module("albucore.pad3d")
+
+    monkeypatch.setattr(pad3d_mod, "_TORCH_MIN_ELEMENTS", 1)
+    monkeypatch.setattr(pad3d_mod, "_LINUX_X86_64", False)
+    volume = np.arange(8 * 8 * 8, dtype=">f4").reshape(8, 8, 8, 1)
+    result = pad3d(volume, (1, 1, 1, 1, 1, 1), (1.75,))
+    np.testing.assert_array_equal(result, _pad3d_reference(volume, (1, 1, 1, 1, 1, 1), 1.75))

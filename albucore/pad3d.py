@@ -146,6 +146,7 @@ def _numpy_pad_use_torch(volume: np.ndarray) -> bool:
     return (
         torch_is_faster
         and volume.flags.writeable
+        and volume.dtype.isnative
         and all(stride >= 0 and stride % volume.itemsize == 0 for stride in volume.strides)
     )
 
@@ -207,6 +208,8 @@ def pad3d(
     """
     if not any(padding):
         return volume
+    if isinstance(value, tuple) and len(value) == 1:
+        value = value[0]
     if isinstance(volume, np.ndarray):
         if not isinstance(value, tuple) and _numpy_pad_use_faces(volume, padding):
             return _pad3d_numpy_faces(volume, padding, value)
