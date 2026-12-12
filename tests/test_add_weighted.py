@@ -417,3 +417,38 @@ def test_add_weighted(img_dtype, num_channels, weight1, weight2, is_contiguous):
         np.testing.assert_array_equal(result, add(img1, img2))
     np.testing.assert_array_equal(img1, before1)
     np.testing.assert_array_equal(img2, before2)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize(
+    ("shape", "layout"),
+    [
+        ((3, 9, 11), "CHW"),
+        ((2, 9, 11, 13), "NCHW"),
+        ((3, 4, 9, 11), "CDHW"),
+        ((2, 3, 4, 9, 11), "NCDHW"),
+    ],
+)
+@pytest.mark.parametrize(("weight1", "weight2"), [(0.37, 0.63), (1.25, -0.25)])
+def test_add_weighted_contiguous_floating_tensor_uses_flat_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: torch.dtype,
+    shape: tuple[int, ...],
+    layout: str,
+    weight1: float,
+    weight2: float,
+) -> None:
+    monkeypatch.setattr(weighted, "_blend_tensor", lambda *_args, **_kwargs: pytest.fail("Unexpected _blend_tensor"))
+    rng = np.random.default_rng(330)
+    first = torch.from_numpy(rng.uniform(-1, 1, shape).astype(np.float32)).to(dtype).contiguous()
+    second = torch.from_numpy(rng.uniform(-1, 1, shape).astype(np.float32)).to(dtype).contiguous()
+    expected = (first.to(torch.float32) * weight1 + second.to(torch.float32) * weight2).to(dtype)
+
+    result = add_weighted(first, weight1, second, weight2, layout=layout)
+
+    assert result.shape == shape
+    assert result.dtype == dtype
+    if dtype == torch.float16:
+        np.testing.assert_array_max_ulp(result.numpy(), expected.numpy(), maxulp=1)
+    else:
+        np.testing.assert_allclose(result.numpy(), expected.numpy(), rtol=1e-6, atol=1e-7)

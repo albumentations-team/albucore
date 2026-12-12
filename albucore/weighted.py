@@ -235,31 +235,30 @@ def add_weighted(
     """
     if isinstance(img1, torch.Tensor):
         second_tensor = cast("torch.Tensor", img2)
-        # The uint8 NumPy route is the elementwise NumKong blend, so contiguous storage needs no repacking.
-        if (
-            img1.is_contiguous()
-            and second_tensor.is_contiguous()
-            and img1.numel()
-            and (
-                img1.dtype == torch.uint8
-                or (
-                    _NUMKONG_NEON
-                    and img1.dtype == torch.float16
-                    and img1.numel() >= _NUMKONG_HALF_BLEND_MIN_ELEMENTS
-                    and weight1 == 0.5
-                    and weight2 == 0.5
-                )
+        # Elementwise blending ignores spatial/channel axes when both Tensor storages are contiguous.
+        if img1.is_contiguous() and second_tensor.is_contiguous() and img1.numel():
+            use_numkong = img1.dtype == torch.uint8 or (
+                _NUMKONG_NEON
+                and img1.dtype == torch.float16
+                and img1.numel() >= _NUMKONG_HALF_BLEND_MIN_ELEMENTS
+                and weight1 == 0.5
+                and weight2 == 0.5
             )
-        ):
-            first = img1.numpy()
-            second = first if img2 is img1 else second_tensor.numpy()
+            first = img1.numpy() if use_numkong else img1.numpy().reshape(-1, 1, 1)
+            second = (
+                first
+                if img2 is img1
+                else (second_tensor.numpy() if use_numkong else second_tensor.numpy().reshape(-1, 1, 1))
+            )
+            kernel = _blend_numkong if use_numkong else _blend_opencv
             if out is None:
-                return torch.from_numpy(_blend_numkong(first, weight1, second, weight2))
+                return torch.from_numpy(kernel(first, weight1, second, weight2)).reshape(img1.shape)
             tensor_out = cast("torch.Tensor", out)
             if tensor_out.is_contiguous():
-                _blend_numkong(first, weight1, second, weight2, out=tensor_out.numpy())
+                out_view = tensor_out.numpy() if use_numkong else tensor_out.numpy().reshape(-1, 1, 1)
+                kernel(first, weight1, second, weight2, out=out_view)
                 return tensor_out
-            tensor_out.copy_(torch.from_numpy(_blend_numkong(first, weight1, second, weight2)))
+            tensor_out.copy_(torch.from_numpy(kernel(first, weight1, second, weight2)).reshape(img1.shape))
             return tensor_out
         return _blend_tensor(
             img1,
