@@ -19,15 +19,7 @@ from albucore.affine3d import (
     _warp_affine3d_torch_cpu_batch_native,
 )
 from albucore.sampling3d import _normalize_border_value
-
-
-def _volume(dtype: type[np.uint8 | np.float32], channels: int, batch: int = 3) -> np.ndarray:
-    """Build distinct non-cubic DHWC volumes to expose batch and axis mixing."""
-    shape = (batch, 3, 4, 5, channels)
-    values = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
-    if dtype is np.uint8:
-        return values.astype(np.uint8)
-    return values / np.float32(10.0)
+from tests.volume_batch import tensor_batch, volume_batch
 
 
 def _matrix() -> np.ndarray:
@@ -36,11 +28,6 @@ def _matrix() -> np.ndarray:
         ((0.9, 0.1, 0.0, 0.4), (0.0, 1.1, 0.1, -0.3), (0.05, 0.0, 1.0, 0.2)),
         dtype=np.float32,
     )
-
-
-def _tensor_batch(volumes: np.ndarray) -> torch.Tensor:
-    """Convert NDHWC to an explicitly declared NCDHW Tensor view."""
-    return torch.from_numpy(volumes).permute(0, 4, 1, 2, 3)
 
 
 @pytest.mark.parametrize("container", ["numpy", "tensor"])
@@ -62,8 +49,8 @@ def test_warp_affine3d_batch_matches_stacked_single_volume_calls(  # noqa: PLR09
     border_mode: int,
     fill: tuple[float, ...] | None,
 ) -> None:
-    volumes = _volume(dtype, channels, batch=batch_size)
-    volumes = volumes if container == "numpy" else _tensor_batch(volumes)
+    volumes = volume_batch(dtype, channels, batch=batch_size)
+    volumes = volumes if container == "numpy" else tensor_batch(volumes)
     matrix = _matrix()
     size = (2, 5, 4)
     channel_fill = None if fill is None else fill[:channels]
@@ -115,9 +102,9 @@ def test_warp_affine3d_batch_matches_stacked_single_volume_calls(  # noqa: PLR09
 
 @pytest.mark.parametrize("container", ["numpy", "tensor"])
 def test_warp_affine3d_batch_identity_aliases_and_empty_batch_uses_requested_shape(container: str) -> None:
-    volumes = _volume(np.float32, channels=3, batch=0)
+    volumes = volume_batch(np.float32, channels=3, batch=0)
     matrix = np.eye(4, dtype=np.float32)
-    volumes = volumes if container == "numpy" else _tensor_batch(volumes)
+    volumes = volumes if container == "numpy" else tensor_batch(volumes)
 
     identity = warp_affine3d(volumes, matrix, (3, 4, 5))
     assert identity is volumes
@@ -131,9 +118,9 @@ def test_warp_affine3d_batch_identity_aliases_and_empty_batch_uses_requested_sha
 
 @pytest.mark.parametrize("container", ["numpy", "tensor"])
 def test_warp_affine3d_batch_accepts_homogeneous_matrix_and_preserves_input(container: str) -> None:
-    volumes = _volume(np.float32, channels=3)
+    volumes = volume_batch(np.float32, channels=3)
     source = volumes.copy()
-    volumes = volumes if container == "numpy" else _tensor_batch(volumes).contiguous()
+    volumes = volumes if container == "numpy" else tensor_batch(volumes).contiguous()
     original = volumes.copy() if isinstance(volumes, np.ndarray) else volumes.clone()
     matrix = np.eye(4, dtype=np.float32)
     matrix[:3] = _matrix()
@@ -154,20 +141,20 @@ def test_warp_affine3d_batch_accepts_homogeneous_matrix_and_preserves_input(cont
 
 
 def test_warp_affine3d_batch_supports_strided_numpy_and_tensor_batches() -> None:
-    source = _volume(np.float32, channels=3, batch=2)
+    source = volume_batch(np.float32, channels=3, batch=2)
     numpy_volumes = source[:, :, :, ::-1, :]
     expected = np.stack([warp_affine3d(item, _matrix(), (2, 3, 5)) for item in numpy_volumes])
     numpy_result = warp_affine3d(numpy_volumes, _matrix(), (2, 3, 5))
     np.testing.assert_array_equal(numpy_result, expected)
 
-    tensor_volumes = _tensor_batch(source)[:, :, :, :, ::2]
+    tensor_volumes = tensor_batch(source)[:, :, :, :, ::2]
     expected_tensor = torch.stack([warp_affine3d(item, _matrix(), (2, 4, 3)) for item in tensor_volumes])
     tensor_result = warp_affine3d(tensor_volumes, _matrix(), (2, 4, 3))
     torch.testing.assert_close(tensor_result, expected_tensor, rtol=0, atol=0)
 
 
 def test_warp_affine3d_batch_accepts_read_only_numpy_input() -> None:
-    volumes = _volume(np.float32, channels=1, batch=4)
+    volumes = volume_batch(np.float32, channels=1, batch=4)
     volumes.setflags(write=False)
     expected = np.stack([warp_affine3d(item, _matrix(), (2, 3, 4)) for item in volumes])
 
@@ -187,13 +174,13 @@ def test_warp_affine3d_batch_preserves_unit_input_axes(shape: tuple[int, int, in
     expected = np.stack([warp_affine3d(item, matrix, shape) for item in source])
     np.testing.assert_array_equal(result, expected)
 
-    tensor_source = _tensor_batch(source)
+    tensor_source = tensor_batch(source)
     tensor_result = warp_affine3d(tensor_source, matrix, shape)
     torch.testing.assert_close(tensor_result, torch.from_numpy(expected).permute(0, 4, 1, 2, 3), rtol=0, atol=0)
 
 
 def test_warp_affine3d_batch_result_can_feed_a_trainable_torch_module() -> None:
-    volumes = _tensor_batch(_volume(np.float32, channels=1, batch=2))
+    volumes = tensor_batch(volume_batch(np.float32, channels=1, batch=2))
     layer = torch.nn.Conv3d(1, 1, kernel_size=1)
 
     result = warp_affine3d(volumes, _matrix(), (2, 3, 4))
@@ -247,10 +234,10 @@ def test_warp_affine3d_xy_matches_native_3d_sampling(  # noqa: PLR0913, PLR0917
     elif layout == "numpy_batch_stride":
         source = np.repeat(source, 2, axis=0)[::2]
     before = source.copy()
-    tensor = _tensor_batch(before)
+    tensor = tensor_batch(before)
     volumes: np.ndarray | torch.Tensor = source
     if layout.startswith("tensor"):
-        volumes = _tensor_batch(source)
+        volumes = tensor_batch(source)
         if layout == "tensor_contiguous":
             volumes = volumes.contiguous()
         elif layout == "tensor_batch_stride":
@@ -305,7 +292,7 @@ def test_warp_affine3d_xy_matches_native_3d_sampling(  # noqa: PLR0913, PLR0917
 
 
 def test_warp_affine3d_xy_tensor_batch_can_feed_training() -> None:
-    volumes = _tensor_batch(_volume(np.float32, channels=3, batch=4)).contiguous()
+    volumes = tensor_batch(volume_batch(np.float32, channels=3, batch=4)).contiguous()
     matrix = np.eye(4, dtype=np.float64)
     matrix[0, 3] = 0.25
     layer = torch.nn.Conv3d(3, 1, kernel_size=1)
@@ -326,7 +313,7 @@ def test_warp_affine3d_xy_nearest_single_item_batch_matches_single_volume(
     border_mode: int,
 ) -> None:
     source = np.random.default_rng(179).integers(0, 4, (1, 16, 32, 40, channels)).astype(dtype)
-    volumes = _tensor_batch(source).contiguous()
+    volumes = tensor_batch(source).contiguous()
     before = volumes.clone()
     matrix = np.array(((0.9, 0.1, 0.0, 0.5), (-0.07, 1.05, 0.0, -0.5), (0.0, 0.0, 1.0, 0.0)))
     size = (16, 33, 39)

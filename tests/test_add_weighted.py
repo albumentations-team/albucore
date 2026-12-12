@@ -63,7 +63,8 @@ def test_add_weighted_float16_preserves_wide_accumulation_on_large_cancellation(
     np.testing.assert_array_max_ulp(result, expected, maxulp=1)
 
 
-def test_add_weighted_float16_numkong_half_route_matches_binary16_domain(monkeypatch) -> None:
+@pytest.fixture
+def numkong_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, float]]:
     monkeypatch.setattr(weighted, "_NUMKONG_NEON", True)
     calls: list[tuple[float, float]] = []
     original_numkong = weighted._blend_numkong
@@ -80,6 +81,10 @@ def test_add_weighted_float16_numkong_half_route_matches_binary16_domain(monkeyp
         return original_numkong(img1, weight1, img2, weight2, out=out)
 
     monkeypatch.setattr(weighted, "_blend_numkong", record_numkong)
+    return calls
+
+
+def test_add_weighted_float16_numkong_half_route_matches_binary16_domain(numkong_calls: list[tuple[float, float]]) -> None:
     bits = np.arange(1 << 16, dtype=np.uint16)
     exponent = bits & np.uint16(0x7C00)
     mantissa = bits & np.uint16(0x03FF)
@@ -92,7 +97,7 @@ def test_add_weighted_float16_numkong_half_route_matches_binary16_domain(monkeyp
 
     result = add_weighted(img1, 0.5, img2, 0.5)
 
-    assert calls == [(0.5, 0.5)]
+    assert numkong_calls == [(0.5, 0.5)]
     assert result.shape == img1.shape
     assert result.dtype == np.float16
     np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
@@ -128,27 +133,11 @@ def test_add_weighted_float16_numkong_route_skips_other_weights(monkeypatch) -> 
 @pytest.mark.parametrize("channels", [3, 9])
 @pytest.mark.parametrize("output_mode", ["allocate", "first", "second", "output"])
 def test_add_weighted_float16_numkong_tensor_route_preserves_layout(
-    monkeypatch,
+    numkong_calls: list[tuple[float, float]],
     layout: str,
     channels: int,
     output_mode: str,
 ) -> None:
-    monkeypatch.setattr(weighted, "_NUMKONG_NEON", True)
-    calls: list[tuple[float, float]] = []
-    original_numkong = weighted._blend_numkong
-
-    def record_numkong(
-        img1: NDArray[np.float16],
-        weight1: float,
-        img2: NDArray[np.float16],
-        weight2: float,
-        *,
-        out: NDArray[np.float16] | None = None,
-    ) -> NDArray[np.float16]:
-        calls.append((weight1, weight2))
-        return original_numkong(img1, weight1, img2, weight2, out=out)
-
-    monkeypatch.setattr(weighted, "_blend_numkong", record_numkong)
     batch = 2 if layout == "NCHW" else 1
     rng = np.random.default_rng(910_011 + channels)
     img1 = rng.uniform(-1, 1, (batch, 240, 320, channels)).astype(np.float32).astype(np.float16)
@@ -169,7 +158,7 @@ def test_add_weighted_float16_numkong_tensor_route_preserves_layout(
         output = torch.empty_like(tensor1)
     result = add_weighted(tensor1, 0.5, tensor2, 0.5, layout=layout, out=output)
 
-    assert calls == [(0.5, 0.5)]
+    assert numkong_calls == [(0.5, 0.5)]
     assert result.shape == tensor1.shape
     assert result.dtype == torch.float16
     if output is not None:

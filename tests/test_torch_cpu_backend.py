@@ -3,14 +3,13 @@
 
 from __future__ import annotations
 
-from importlib import import_module
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
 
-from albucore import arithmetic, convert, convert_dtype, multiply_add, normalize, reduce_sum, stats, torch_backend
+from albucore import arithmetic, convert, convert_dtype, multiply_add, reduce_sum, stats, torch_backend
 
 
 def _enable_torch(monkeypatch: pytest.MonkeyPatch) -> None:

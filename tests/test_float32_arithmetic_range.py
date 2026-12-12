@@ -11,7 +11,6 @@ from albucore import (
     multiply,
     multiply_add,
     power,
-    torch_backend,
 )
 
 

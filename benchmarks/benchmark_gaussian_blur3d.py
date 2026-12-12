@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as torch_f
+from benchmark_memory import read_rss_kib, reset_peak_rss_kib
 from shape_grids import parse_dhwc_shape
 from timing import WallTimingMs, bench_paired_wall_ms, bench_wall_ms
 
@@ -212,28 +213,15 @@ def _format_rows(rows: list[Row]) -> list[str]:
     return lines
 
 
-def _read_proc_memory_kib() -> tuple[int, int]:
-    status = Path("/proc/self/status").read_text()
-    current_kib = peak_kib = 0
-    for line in status.splitlines():
-        if line.startswith("VmRSS:"):
-            current_kib = int(line.split()[1])
-        elif line.startswith("VmHWM:"):
-            peak_kib = int(line.split()[1])
-    return current_kib, peak_kib
-
-
 def _memory_worker(route: str) -> None:
     volume = np.random.default_rng(9107).random(MEMORY_SHAPE, dtype=np.float32)
-    with Path("/proc/self/clear_refs").open("w") as handle:
-        handle.write("5")
-    baseline_kib, _ = _read_proc_memory_kib()
+    baseline_kib = reset_peak_rss_kib()
     filter3d_mod = importlib.import_module("albucore.filter3d")
     filter3d_mod._LINUX_X86_64 = route == "opencv"  # noqa: SLF001 - select the measured backend in this worker
     result = albucore.gaussian_blur3d(volume, SIGMA)
     if result.shape != volume.shape or result.dtype != volume.dtype:
         raise AssertionError(f"{route} returned {result.shape}/{result.dtype}, expected {volume.shape}/{volume.dtype}")
-    _, peak_kib = _read_proc_memory_kib()
+    peak_kib = read_rss_kib("VmHWM")
     print(  # noqa: T201
         json.dumps(
             {
