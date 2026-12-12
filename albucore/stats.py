@@ -119,13 +119,10 @@ def _numkong_float16_hwc_stats_eligible(
 def _float16_per_channel_torch_minimum(
     arr: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32],
     axes: tuple[int, ...] | None,
-    keepdims: bool,
 ) -> int | None:
     if arr.dtype != np.float16 or axes != _per_channel_spatial_axes(arr) or not arr.flags.c_contiguous:
         return None
     if arr.ndim == 3:
-        if keepdims:
-            return None
         max_elements = _FLOAT16_PER_CHANNEL_TORCH_MAX_ELEMENTS_BY_CHANNELS.get(arr.shape[-1])
     elif arr.ndim == 4 and arr.shape[-1] == 3:
         max_elements = _FLOAT16_RANK4_PER_CHANNEL_TORCH_MAX_ELEMENTS
@@ -257,7 +254,7 @@ def _reduce_sum_float16_torch(
         if result is not None:
             return result
     torch_axes = tuple(range(arr.ndim)) if axes is None else axes
-    minimum_elements = _float16_per_channel_torch_minimum(arr, axes, keepdims)
+    minimum_elements = _float16_per_channel_torch_minimum(arr, axes)
     return reduce_sum_torch(arr, torch_axes, keepdims=keepdims, minimum_elements=minimum_elements)
 
 
