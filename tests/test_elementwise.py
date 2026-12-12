@@ -525,3 +525,36 @@ def test_exp_small_contiguous_arrays_use_opencv_from_the_platform_minimum(
     if reached:
         # macOS-style float16 casts to float32 for OpenCV; Linux passes native half.
         assert calls[0] == (np.float16 if linux and dtype == np.float16 else np.float32)
+
+
+@pytest.mark.parametrize("output_mode", ["allocate", "out_contiguous", "out_strided"])
+def test_sqrt_uint8_tensor_all_bytes_and_strided_out(
+    monkeypatch: pytest.MonkeyPatch,
+    output_mode: str,
+) -> None:
+    all_bytes = np.resize(np.arange(256, dtype=np.uint8), (3, 16, 32))
+    image = torch.from_numpy(all_bytes.copy())
+    before = image.clone()
+    expected = torch.sqrt(before.to(torch.float32))
+    destination: torch.Tensor | None = None
+    backing: torch.Tensor | None = None
+    if output_mode == "out_contiguous":
+        destination = torch.empty_like(expected)
+    elif output_mode == "out_strided":
+        backing = torch.full((3, 16, 64), 137.0, dtype=torch.float32)
+        destination = backing[..., ::2]
+
+    def fail_out_of_place(*args: object, **kwargs: object) -> torch.Tensor:
+        pytest.fail("uint8 Tensor sqrt should reuse the float32 buffer in place")
+
+    monkeypatch.setattr(torch, "sqrt", fail_out_of_place)
+
+    result = ac.sqrt(image, out=destination)
+
+    assert result.dtype == torch.float32
+    if destination is not None:
+        assert result is destination
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    torch.testing.assert_close(image, before, rtol=0, atol=0)
+    if backing is not None:
+        torch.testing.assert_close(backing[..., 1::2], torch.full_like(backing[..., 1::2], 137.0), rtol=0, atol=0)

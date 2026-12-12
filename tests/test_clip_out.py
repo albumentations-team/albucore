@@ -205,3 +205,46 @@ def test_clip_preserves_every_finite_half_encoding(signed, storage):
         np.testing.assert_array_equal(image.view(np.uint16), original)
     if backing is not None:
         np.testing.assert_array_equal(backing[..., 1], 137)
+
+
+@pytest.mark.parametrize("output_mode", ["allocate", "out", "strided_out", "alias"])
+@pytest.mark.parametrize("explicit_dtype", [None, np.uint8])
+@pytest.mark.parametrize("strided_input", [False, True])
+def test_clip_uint8_tensor_skips_clamp_and_preserves_version_contract(
+    monkeypatch: pytest.MonkeyPatch,
+    output_mode: str,
+    explicit_dtype: type[np.uint8] | None,
+    strided_input: bool,
+) -> None:
+    base = torch.arange(48, dtype=torch.uint8).reshape(1, 4, 12)
+    image = base[..., ::2] if strided_input else base.clone()
+    before = image.clone()
+    destination: torch.Tensor | None = None
+    backing: torch.Tensor | None = None
+    if output_mode == "out":
+        destination = torch.empty_like(image)
+    elif output_mode == "strided_out":
+        backing = torch.full((1, 4, 12 if strided_input else 24), 137, dtype=torch.uint8)
+        destination = backing[..., ::2]
+    elif output_mode == "alias":
+        destination = image
+
+    def fail_clamp(*args: object, **kwargs: object) -> torch.Tensor:
+        pytest.fail("uint8 Tensor clip to uint8 should not call torch.clamp")
+
+    monkeypatch.setattr(torch, "clamp", fail_clamp)
+    monkeypatch.setattr(torch.Tensor, "clamp", fail_clamp)
+    monkeypatch.setattr(torch.Tensor, "clamp_", fail_clamp)
+
+    result = clip(image, explicit_dtype, out=destination)
+
+    assert result.dtype == torch.uint8
+    torch.testing.assert_close(result, before, rtol=0, atol=0)
+    if destination is not None:
+        assert result is destination
+    else:
+        assert result.data_ptr() != image.data_ptr()
+    if output_mode != "alias":
+        torch.testing.assert_close(image, before, rtol=0, atol=0)
+    if backing is not None:
+        torch.testing.assert_close(backing[..., 1::2], torch.full_like(backing[..., 1::2], 137), rtol=0, atol=0)
