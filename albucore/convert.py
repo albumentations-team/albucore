@@ -123,9 +123,13 @@ def _convert_dtype_torch(
         with np.errstate(over="ignore", invalid="ignore"):
             half_scale = np.float16(scale)
         if np.isfinite(half_scale) and float(half_scale) == float(scale):
-            rounded = torch.round(img * float(half_scale)).clamp_(0.0, 255.0)
+            rounded = (img * float(half_scale)).round_().clamp_(0.0, 255.0)
             return rounded.to(torch.uint8) if out is None else out.copy_(rounded)
-    rounded = torch.round(img.to(torch.float32) * scale).clamp_(0.0, 255.0)
+    if img.dtype == torch.float32:
+        rounded = (img * scale).round_().clamp_(0.0, 255.0)
+    else:
+        rounded = img.to(torch.float32)
+        rounded.mul_(scale).round_().clamp_(0.0, 255.0)
     return rounded.to(torch.uint8) if out is None else out.copy_(rounded)
 
 

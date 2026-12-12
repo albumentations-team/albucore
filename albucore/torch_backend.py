@@ -234,7 +234,7 @@ def quantize_uint8_torch(
         result = tensor.to(torch.float32)
         result.mul_(max_value).round_().clamp_(0.0, 255.0)
     else:
-        result = torch.round(tensor * max_value).clamp_(0.0, 255.0)
+        result = (tensor * max_value).round_().clamp_(0.0, 255.0)
     if out is not None and all(stride >= 0 for stride in out.strides):
         torch.from_numpy(out).copy_(result)
         return out
