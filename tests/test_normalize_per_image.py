@@ -189,3 +189,41 @@ def test_adaptive_tensor_batch_minmax_edge_cases(normalization, shape, layout, o
     np.testing.assert_allclose(result.numpy(), expected.numpy(), rtol=1e-6, atol=1e-6)
     np.testing.assert_array_equal(result[0].numpy(), 0.0)
     assert not np.signbit(result[0, 0].numpy()).any()
+
+
+@pytest.mark.parametrize("shape", [(48, 64, 3), (2, 16, 20, 3), (8, 12, 16, 17)])
+@pytest.mark.parametrize("storage", ["contiguous", "readonly", "strided", "out_contiguous", "out_strided"])
+def test_uint8_min_max_per_channel_edge_cases(shape: tuple[int, ...], storage: str) -> None:
+    rng = np.random.default_rng(331)
+    base = rng.integers(0, 256, shape, dtype=np.uint8)
+    base[..., 0] = 42  # constant channel
+    base[0, 0, -1] = 0
+    base[-1, -1, -1] = 255
+    image = base[:, ::2] if storage == "strided" else base.copy()
+    if storage == "readonly":
+        image.flags.writeable = False
+    before = image.copy()
+
+    axes = tuple(range(image.ndim - 1))
+    lower = np.min(image, axis=axes, keepdims=True).astype(np.float32)
+    upper = np.max(image, axis=axes, keepdims=True).astype(np.float32)
+    expected = np.clip((image.astype(np.float32) - lower) / (upper - lower + 1e-4), 0.0, 1.0)
+
+    backing = None
+    out = None
+    if storage == "out_contiguous":
+        out = np.empty(image.shape, dtype=np.float32)
+    elif storage == "out_strided":
+        backing = np.full((*image.shape[:-1], image.shape[-1] * 2), 137.0, dtype=np.float32)
+        out = backing[..., ::2]
+
+    result = normalize_per_image(image, "min_max_per_channel", out=out)
+
+    assert result.dtype == np.float32
+    assert result.shape == image.shape
+    if out is not None:
+        assert result is out
+    np.testing.assert_allclose(result, expected, rtol=1e-6, atol=1e-6)
+    np.testing.assert_array_equal(image, before)
+    if backing is not None:
+        np.testing.assert_array_equal(backing[..., 1::2], 137.0)
