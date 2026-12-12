@@ -220,13 +220,12 @@ def _adaptive_tensor_batch_float32(
             divisor += DEFAULT_EPS
         if not np.isfinite(center).all() or not np.isfinite(divisor).all():
             return None
+        if not per_channel:
+            divisor[divisor == 0] = 1
         lower, upper = 0, 1
     result = np.empty_like(source) if out is None else out.numpy()
     np.subtract(source, center, out=result)
-    if normalization.startswith("min_max"):
-        np.divide(result, divisor, out=result, where=divisor != 0)
-    else:
-        np.divide(result, divisor, out=result)
+    np.divide(result, divisor, out=result)
     np.clip(result, lower, upper, out=result)
     if out is None:
         return torch.from_numpy(result)
