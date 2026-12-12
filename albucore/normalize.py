@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 from albucore._float_cast import _cast_float_numpy
 from albucore._types import NormalizationType, ValueType
 from albucore.lut import _apply_float_lut
-from albucore.stats import DEFAULT_EPS, _mean_std_global_float32_opencv, mean_std
+from albucore.stats import _NUMPY_STD_MEAN_SUPPORTED, DEFAULT_EPS, _mean_std_global_float32_opencv, mean_std
 from albucore.tensor_bridge import (
     TensorLayout,
     numpy_to_tensor_layout,
@@ -45,6 +45,9 @@ def _single_channel_stats(img: NDArray[np.float32]) -> tuple[float, float]:
     if img.ndim > 3:
         center, std = cv2.meanStdDev(img)
         return float(center[0, 0]), float(std[0, 0]) + DEFAULT_EPS
+    if _NUMPY_STD_MEAN_SUPPORTED:
+        mean_keepdims = img.mean(keepdims=True)
+        return float(mean_keepdims.reshape(())[()]), float(img.std(mean=mean_keepdims)) + DEFAULT_EPS
     return float(img.mean()), float(img.std()) + DEFAULT_EPS
 
 
@@ -131,8 +134,13 @@ def _adaptive_float32(
     if normalization == "image":
         cv_stats = _mean_std_global_float32_opencv(img, DEFAULT_EPS)
         if cv_stats is None:
-            center = img.mean()
-            divisor = img.std() + DEFAULT_EPS
+            if _NUMPY_STD_MEAN_SUPPORTED:
+                center_keepdims = img.mean(keepdims=True)
+                center = center_keepdims.reshape(())[()]
+                divisor = img.std(mean=center_keepdims) + DEFAULT_EPS
+            else:
+                center = img.mean()
+                divisor = img.std() + DEFAULT_EPS
         else:
             center = np.float32(cv_stats[0])
             divisor = np.float32(cv_stats[1])
@@ -204,7 +212,11 @@ def _adaptive_tensor_batch_float32(
     axes = tuple(range(2 if per_channel else 1, source.ndim))
     if normalization in ("image", "image_per_channel"):
         center = source.mean(axis=axes, keepdims=True)
-        std = source.std(axis=axes, keepdims=True)
+        std = (
+            source.std(axis=axes, keepdims=True, mean=center)
+            if _NUMPY_STD_MEAN_SUPPORTED
+            else source.std(axis=axes, keepdims=True)
+        )
         if (
             not np.isfinite(center).all()
             or not np.isfinite(std).all()
@@ -399,7 +411,16 @@ def normalize_per_image(
         image = cast("NDArray[np.float32]", img)
         working = _cast_float_numpy(image, np.float32)
         if normalization == "image":
-            result = _center_scale_numpy(working, working.mean(), working.std() + DEFAULT_EPS, out=None)
+            if _NUMPY_STD_MEAN_SUPPORTED:
+                center_keepdims = working.mean(keepdims=True)
+                result = _center_scale_numpy(
+                    working,
+                    center_keepdims.reshape(())[()],
+                    working.std(mean=center_keepdims) + DEFAULT_EPS,
+                    out=None,
+                )
+            else:
+                result = _center_scale_numpy(working, working.mean(), working.std() + DEFAULT_EPS, out=None)
         else:
             result = _adaptive_float32(working, normalization, out=None)
         del working
