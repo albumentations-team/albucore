@@ -1037,11 +1037,17 @@ def _mean_per_channel(
     if _is_uint8_image(arr) and axes == spatial_axes:
         return _mean_per_channel_uint8(arr, axes, keepdims=keepdims)
     c = arr.shape[-1]
-    # HWC, C ≤ 4: cv2.mean is fastest.
-    if arr.ndim == 3 and not keepdims and axes == spatial_axes and c <= MAX_OPENCV_WORKING_CHANNELS:
+    # HWC, C ≤ 4: cv2.mean is fastest (keep float32 keepdims separate).
+    if (
+        arr.ndim == 3
+        and (not keepdims or arr.dtype == np.float16)
+        and axes == spatial_axes
+        and c <= MAX_OPENCV_WORKING_CHANNELS
+    ):
         # CV_16F mean can lose precision on skewed and subnormal inputs.
         mu = cv2.mean(_cast_float_numpy(arr, np.float32)) if arr.dtype == np.float16 else cv2.mean(arr)
-        return np.asarray(mu[:c], dtype=np.float64)
+        result = np.asarray(mu[:c], dtype=np.float64)
+        return result.reshape(1, 1, c) if keepdims else result
     if arr.ndim == 4 and axes == spatial_axes and 1 <= c <= MAX_OPENCV_WORKING_CHANNELS:
         return _mean_per_channel_rank4(arr, axes, keepdims=keepdims)
     if c > MAX_OPENCV_WORKING_CHANNELS and axes == spatial_axes and arr.size // c >= 16_384:
