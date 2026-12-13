@@ -123,3 +123,36 @@ def test_float32_non_contiguous_tensor_keeps_channel_last_route(monkeypatch: pyt
 
     np.testing.assert_array_equal(result.permute(1, 2, 0).numpy(), expected)
     assert not spy.used_planes
+
+
+@pytest.mark.parametrize("shape_layout", [((3, 19, 23), "CHW"), ((9, 19, 23), "CHW"), ((2, 3, 19, 23), "NCHW")])
+@pytest.mark.parametrize("ksize", [3, 5])
+@pytest.mark.parametrize("value_kind", ["nonnegative_with_inf", "neg_zero", "mixed_sign"])
+def test_float16_tensor_planes_nonnegative_uint16_and_fallback(
+    shape_layout: tuple[tuple[int, ...], str],
+    ksize: int,
+    value_kind: str,
+) -> None:
+    shape, layout = shape_layout
+    rng = np.random.default_rng(347)
+    data = (rng.integers(0, 256, shape, dtype=np.uint8).astype(np.float16) / np.float16(255.0)).astype(np.float16)
+    if value_kind == "nonnegative_with_inf":
+        data.reshape(-1)[0] = np.float16(np.inf)
+    elif value_kind == "neg_zero":
+        data.reshape(-1)[0] = np.float16(-0.0)
+    else:
+        data.reshape(-1)[0] = np.float16(-0.5)
+
+    tensor = torch.from_numpy(data.copy()).contiguous()
+    original = tensor.clone()
+    result = median_blur(tensor, ksize, layout=layout)  # type: ignore[arg-type]
+
+    assert result is not tensor
+    assert result.dtype == torch.float16
+    assert result.shape == tensor.shape
+    assert result.numpy().flags.writeable
+    torch.testing.assert_close(tensor, original, rtol=0, atol=0)
+
+    planes = data.astype(np.float32).reshape(-1, shape[-2], shape[-1])
+    expected = np.stack([cv2.medianBlur(p, ksize) for p in planes]).astype(np.float16).reshape(shape)
+    np.testing.assert_array_equal(result.numpy(), expected)

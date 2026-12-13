@@ -154,8 +154,17 @@ def _use_median_blur_tensor_planes(img: torch.Tensor, ksize: int) -> bool:
 
 
 def _median_blur_tensor_planes(img: torch.Tensor, ksize: int) -> torch.Tensor:
-    """Filter each channel plane of a contiguous Tensor without repacking; float16 filters as float32."""
-    source = img.to(torch.float32) if img.dtype == torch.float16 else img
+    """Filter each channel plane of a contiguous Tensor without repacking."""
+    if img.dtype == torch.float16:
+        bits = img.numpy().view(np.uint16).reshape(-1, img.shape[-2], img.shape[-1])
+        if bits.size and bits.max() <= _FLOAT16_INFINITY_BITS:
+            filtered_bits = np.empty_like(bits)
+            for index, plane in enumerate(bits):
+                cv2.medianBlur(plane, ksize, dst=filtered_bits[index])
+            return torch.from_numpy(filtered_bits.view(np.float16).reshape(img.shape))
+        source = img.to(torch.float32)
+    else:
+        source = img
     planes = source.numpy().reshape(-1, img.shape[-2], img.shape[-1])
     filtered = np.empty_like(planes)
     for index, plane in enumerate(planes):
