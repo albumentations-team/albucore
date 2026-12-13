@@ -140,7 +140,20 @@ def _check_ci_docs_contract_routing(errors: list[str], change_scope_job: str) ->
         errors.append("CI workflow does not verify contract documentation changes")
 
 
-def _check_shared_foundation_setup(errors: list[str]) -> None:
+def _read_text(path: Path, cache: dict[Path, str | None] | None = None) -> str | None:
+    if cache is not None and path in cache:
+        return cache[path]
+    if not path.exists():
+        if cache is not None:
+            cache[path] = None
+        return None
+    text = path.read_text()
+    if cache is not None:
+        cache[path] = text
+    return text
+
+
+def _check_shared_foundation_setup(errors: list[str], cache: dict[Path, str | None] | None = None) -> None:
     for workflow in (
         CI_WORKFLOW,
         BENCHMARK_PR_WORKFLOW,
@@ -148,39 +161,35 @@ def _check_shared_foundation_setup(errors: list[str]) -> None:
         PUBLISH_WORKFLOW,
         SECURITY_WORKFLOW,
     ):
-        if not workflow.exists():
+        if _read_text(workflow, cache) is None:
             continue
         _check_file_fragments(
             errors,
             workflow,
             {"shared Python and uv setup": CI_FOUNDATION_SETUP_ACTION},
+            cache,
         )
-    if RELEASE_CANDIDATE_WORKFLOW.exists():
+    if _read_text(RELEASE_CANDIDATE_WORKFLOW, cache) is not None:
         _check_file_fragments(
             errors,
             RELEASE_CANDIDATE_WORKFLOW,
             {"uncached release-candidate Python and uv setup": CI_FOUNDATION_UNCACHED_SETUP_ACTION},
+            cache,
         )
 
 
-def _check_ci(errors: list[str], versions: set[str]) -> None:
-    text = CI_WORKFLOW.read_text()
-    macos_matmul_job = _workflow_job(text, "macos-arm64-matmul")
-    change_scope_job = _workflow_job(text, "change_scope")
-    errors.extend(
-        f"CI matrix does not mention Python {version}"
-        for version in sorted(versions)
-        if f'"{version}"' not in text and f"'{version}'" not in text
-    )
-    if "declared-dependency-ranges" not in text:
-        errors.append("CI workflow is missing declared-dependency-ranges job")
-    if "tools/check_router_contracts.py" not in text:
-        errors.append("CI workflow does not run router contract check")
-    if "python tools/classify_ci_changes.py" not in text:
-        errors.append("CI workflow is missing version-only change classifier")
-    _check_ci_docs_contract_routing(errors, change_scope_job)
-    if text.count("if: needs.change_scope.outputs.run_tests == 'true'") != 3:
-        errors.append("CI workflow does not gate all three test jobs on change scope")
+def _read_required_text(
+    errors: list[str],
+    path: Path,
+    cache: dict[Path, str | None] | None = None,
+) -> str | None:
+    text = _read_text(path, cache)
+    if text is None:
+        errors.append(f"Required workflow {path.relative_to(REPO_ROOT)} is missing")
+    return text
+
+
+def _check_ci_macos_matmul(errors: list[str], macos_matmul_job: str) -> None:
     if re.search(r"""runs-on:\s*["']?macos-latest["']?""", macos_matmul_job) is None:
         errors.append("CI workflow is missing the macOS arm64 runner")
     if (
@@ -198,10 +207,33 @@ def _check_ci(errors: list[str], versions: set[str]) -> None:
         is None
     ):
         errors.append("CI workflow does not install test dependencies for the macOS regression tests")
+
+
+def _check_ci(errors: list[str], versions: set[str], cache: dict[Path, str | None] | None = None) -> None:
+    text = _read_required_text(errors, CI_WORKFLOW, cache)
+    if text is None:
+        return
+    macos_matmul_job = _workflow_job(text, "macos-arm64-matmul")
+    change_scope_job = _workflow_job(text, "change_scope")
+    errors.extend(
+        f"CI matrix does not mention Python {version}"
+        for version in sorted(versions)
+        if f'"{version}"' not in text and f"'{version}'" not in text
+    )
+    if "declared-dependency-ranges" not in text:
+        errors.append("CI workflow is missing declared-dependency-ranges job")
+    if "tools/check_router_contracts.py" not in text:
+        errors.append("CI workflow does not run router contract check")
+    if "python tools/classify_ci_changes.py" not in text:
+        errors.append("CI workflow is missing version-only change classifier")
+    _check_ci_docs_contract_routing(errors, change_scope_job)
+    if text.count("if: needs.change_scope.outputs.run_tests == 'true'") != 3:
+        errors.append("CI workflow does not gate all three test jobs on change scope")
+    _check_ci_macos_matmul(errors, macos_matmul_job)
     if "permissions:" not in text or "contents: read" not in text:
         errors.append("CI workflow must declare minimal GITHUB_TOKEN permissions")
     _check_ci_torch_install(errors, text)
-    _check_shared_foundation_setup(errors)
+    _check_shared_foundation_setup(errors, cache)
 
 
 def _check_support_policy(errors: list[str], versions: set[str]) -> None:
@@ -215,11 +247,16 @@ def _check_support_policy(errors: list[str], versions: set[str]) -> None:
         errors.append("Support policy does not state explicit grayscale channel convention")
 
 
-def _check_file_fragments(errors: list[str], path: Path, required_fragments: dict[str, str]) -> None:
-    if not path.exists():
+def _check_file_fragments(
+    errors: list[str],
+    path: Path,
+    required_fragments: dict[str, str],
+    cache: dict[Path, str | None] | None = None,
+) -> None:
+    text = _read_text(path, cache)
+    if text is None:
         errors.append(f"Required workflow {path.relative_to(REPO_ROOT)} is missing")
         return
-    text = path.read_text()
     errors.extend(
         f"{path.relative_to(REPO_ROOT)} is missing {label}"
         for label, fragment in required_fragments.items()
@@ -227,10 +264,15 @@ def _check_file_fragments(errors: list[str], path: Path, required_fragments: dic
     )
 
 
-def _check_file_absent_fragments(errors: list[str], path: Path, forbidden_fragments: dict[str, str]) -> None:
-    if not path.exists():
+def _check_file_absent_fragments(
+    errors: list[str],
+    path: Path,
+    forbidden_fragments: dict[str, str],
+    cache: dict[Path, str | None] | None = None,
+) -> None:
+    text = _read_text(path, cache)
+    if text is None:
         return
-    text = path.read_text()
     errors.extend(
         f"{path.relative_to(REPO_ROOT)} must not contain {label}"
         for label, fragment in forbidden_fragments.items()
@@ -238,18 +280,28 @@ def _check_file_absent_fragments(errors: list[str], path: Path, forbidden_fragme
     )
 
 
-def _check_torch_runtime_exports(errors: list[str], path: Path) -> None:
-    if not path.exists():
+def _check_torch_runtime_exports(
+    errors: list[str],
+    path: Path,
+    cache: dict[Path, str | None] | None = None,
+) -> None:
+    text = _read_text(path, cache)
+    if text is None:
         return
-    export_commands = re.findall(r"(?m)^\s*run:\s*(uv export[^\n]+)", path.read_text())
+    export_commands = re.findall(r"(?m)^\s*run:\s*(uv export[^\n]+)", text)
     if any("--extra torch" not in command and "--all-extras" not in command for command in export_commands):
         errors.append(f"{path.relative_to(REPO_ROOT)} must include the torch extra in every uv export")
 
 
-def _check_release_sbom_exports(errors: list[str], path: Path) -> None:
-    if not path.exists():
+def _check_release_sbom_exports(
+    errors: list[str],
+    path: Path,
+    cache: dict[Path, str | None] | None = None,
+) -> None:
+    text = _read_text(path, cache)
+    if text is None:
         return
-    export_commands = re.findall(r"(?m)^\s*run:\s*(uv export[^\n]+)", path.read_text())
+    export_commands = re.findall(r"(?m)^\s*run:\s*(uv export[^\n]+)", text)
     expected_export = (
         "uv export --frozen --no-dev --no-emit-project --format requirements-txt "
         "--output-file dist/runtime-requirements.txt"
@@ -258,16 +310,29 @@ def _check_release_sbom_exports(errors: list[str], path: Path) -> None:
         errors.append(f"{path.relative_to(REPO_ROOT)} must export exactly the locked base runtime for the release SBOM")
 
 
-def _check_torch_pip_audits(errors: list[str], path: Path) -> None:
-    if not path.exists():
+def _check_torch_pip_audits(
+    errors: list[str],
+    path: Path,
+    cache: dict[Path, str | None] | None = None,
+) -> None:
+    text = _read_text(path, cache)
+    if text is None:
         return
-    audit_commands = re.findall(r"(?m)^\s*run:\s*(uv tool run --from pip-audit pip-audit[^\n]+)", path.read_text())
+    audit_commands = re.findall(r"(?m)^\s*run:\s*(uv tool run --from pip-audit pip-audit[^\n]+)", text)
     if not audit_commands or any(f"--extra-index-url {PYTORCH_CPU_INDEX}" not in command for command in audit_commands):
         errors.append(f"{path.relative_to(REPO_ROOT)} must pass the PyTorch CPU index to every pip-audit command")
 
 
-def _check_documentation_only_filter(errors: list[str], path: Path, event: str) -> None:
-    text = path.read_text()
+def _check_documentation_only_filter(
+    errors: list[str],
+    path: Path,
+    event: str,
+    cache: dict[Path, str | None] | None = None,
+) -> None:
+    text = _read_text(path, cache)
+    if text is None:
+        errors.append(f"Required workflow {path.relative_to(REPO_ROOT)} is missing")
+        return
     event_block = _workflow_job(text, event)
     if "paths-ignore:" not in event_block or any(
         f"- {doc_path}" not in event_block for doc_path in DOCUMENTATION_ONLY_PATHS
@@ -275,10 +340,10 @@ def _check_documentation_only_filter(errors: list[str], path: Path, event: str) 
         errors.append(f"{path.relative_to(REPO_ROOT)} must ignore documentation-only pull requests")
 
 
-def _check_release_workflows(errors: list[str]) -> None:
-    _check_torch_runtime_exports(errors, SECURITY_WORKFLOW)
+def _check_release_workflows(errors: list[str], cache: dict[Path, str | None] | None = None) -> None:
+    _check_torch_runtime_exports(errors, SECURITY_WORKFLOW, cache)
     for workflow in (RELEASE_CANDIDATE_WORKFLOW, PUBLISH_WORKFLOW):
-        _check_release_sbom_exports(errors, workflow)
+        _check_release_sbom_exports(errors, workflow, cache)
     _check_file_fragments(
         errors,
         BENCHMARK_PR_WORKFLOW,
@@ -288,18 +353,22 @@ def _check_release_workflows(errors: list[str]) -> None:
             "PR advisory regression check": "--mode advisory",
             "PR benchmark artifacts": "pr-router-benchmark-results",
         },
+        cache,
     )
-    legal_text = LEGAL_INTEGRITY_WORKFLOW.read_text()
-    install_python_index = legal_text.find("- name: Install uv and Python")
-    classify_change_scope_index = legal_text.find("- name: Classify change scope")
-    if (
-        install_python_index == -1
-        or classify_change_scope_index == -1
-        or install_python_index > classify_change_scope_index
-    ):
-        errors.append("Legal integrity workflow must install Python before classifying changes")
-    if BENCHMARK_PR_WORKFLOW.exists():
-        benchmark_text = BENCHMARK_PR_WORKFLOW.read_text()
+    legal_text = _read_text(LEGAL_INTEGRITY_WORKFLOW, cache)
+    if legal_text is None:
+        errors.append(f"Required workflow {LEGAL_INTEGRITY_WORKFLOW.relative_to(REPO_ROOT)} is missing")
+    else:
+        install_python_index = legal_text.find("- name: Install uv and Python")
+        classify_change_scope_index = legal_text.find("- name: Classify change scope")
+        if (
+            install_python_index == -1
+            or classify_change_scope_index == -1
+            or install_python_index > classify_change_scope_index
+        ):
+            errors.append("Legal integrity workflow must install Python before classifying changes")
+    benchmark_text = _read_text(BENCHMARK_PR_WORKFLOW, cache)
+    if benchmark_text is not None:
         base_benchmark_command = (
             'PYTHONPATH="$PWD" uv run --project "$GITHUB_WORKSPACE" python benchmarks/benchmark_router_synthetic.py'
         )
@@ -326,6 +395,7 @@ def _check_release_workflows(errors: list[str]) -> None:
             "source distribution verification": "albucore-legal-dist/*.tar.gz",
             "distribution metadata check": 'twine check "${RUNNER_TEMP}"/albucore-legal-dist/*',
         },
+        cache,
     )
     _check_file_fragments(
         errors,
@@ -345,6 +415,7 @@ def _check_release_workflows(errors: list[str]) -> None:
             "legal artifact verifier": LEGAL_ARTIFACT_VERIFY_COMMAND,
             "release candidate artifact upload": "release-candidate-artifacts",
         },
+        cache,
     )
     _check_file_absent_fragments(
         errors,
@@ -358,6 +429,7 @@ def _check_release_workflows(errors: list[str]) -> None:
             "release benchmark artifacts": "router-release",
             "release memory smoke": "memory-smoke",
         },
+        cache,
     )
     _check_file_fragments(
         errors,
@@ -378,8 +450,10 @@ def _check_release_workflows(errors: list[str]) -> None:
             "GitHub Release only after PyPI": "Create or update GitHub Release",
             "shared CPU Torch action": CI_FOUNDATION_TORCH_ACTION,
         },
+        cache,
     )
-    if PUBLISH_WORKFLOW.exists() and PUBLISH_WORKFLOW.read_text().count(LEGAL_ARTIFACT_VERIFY_COMMAND) == 1:
+    publish_text = _read_text(PUBLISH_WORKFLOW, cache)
+    if publish_text is not None and publish_text.count(LEGAL_ARTIFACT_VERIFY_COMMAND) == 1:
         errors.append(
             f"{PUBLISH_WORKFLOW.relative_to(REPO_ROOT)} must run the legal artifact verifier in both publish paths",
         )
@@ -391,6 +465,7 @@ def _check_release_workflows(errors: list[str]) -> None:
             "published benchmark baseline artifacts": "router-baseline",
             "published memory smoke artifacts": "memory-smoke",
         },
+        cache,
     )
     _check_file_fragments(
         errors,
@@ -399,6 +474,7 @@ def _check_release_workflows(errors: list[str]) -> None:
             "release metadata validator": "validate_release_environment",
             "candidate CI run validator": "validate_ci_runs",
         },
+        cache,
     )
     _check_file_fragments(
         errors,
@@ -411,6 +487,7 @@ def _check_release_workflows(errors: list[str]) -> None:
             "PyPI publication verifier": "verify_pypi_publication",
             "direct release artifact verifier": "verify_direct_release_artifacts",
         },
+        cache,
     )
 
 
@@ -428,17 +505,20 @@ def _check_release_docs(errors: list[str]) -> None:
     )
 
 
-def _check_security_workflow(errors: list[str]) -> None:
-    text = SECURITY_WORKFLOW.read_text()
-    _check_documentation_only_filter(errors, SECURITY_WORKFLOW, "pull_request")
+def _check_security_workflow(errors: list[str], cache: dict[Path, str | None] | None = None) -> None:
+    text = _read_text(SECURITY_WORKFLOW, cache)
+    if text is None:
+        errors.append(f"Required workflow {SECURITY_WORKFLOW.relative_to(REPO_ROOT)} is missing")
+        return
+    _check_documentation_only_filter(errors, SECURITY_WORKFLOW, "pull_request", cache)
     if "uv export --frozen --no-dev --no-emit-project" not in text:
         errors.append("Security workflow runtime audit must omit the editable project from exported requirements")
     if "uv export --frozen --no-emit-project" not in text:
         errors.append("Security workflow dev audit must omit the editable project from exported requirements")
-    _check_torch_pip_audits(errors, SECURITY_WORKFLOW)
+    _check_torch_pip_audits(errors, SECURITY_WORKFLOW, cache)
 
 
-def _check_antigravity_workflow(errors: list[str]) -> None:
+def _check_antigravity_workflow(errors: list[str], cache: dict[Path, str | None] | None = None) -> None:
     _check_file_fragments(
         errors,
         ANTIGRAVITY_WORKFLOW,
@@ -450,6 +530,7 @@ def _check_antigravity_workflow(errors: list[str]) -> None:
             "workload identity permission": "id-token: write",
             "review publication permission": "pull-requests: write",
         },
+        cache,
     )
     _check_file_absent_fragments(
         errors,
@@ -458,11 +539,12 @@ def _check_antigravity_workflow(errors: list[str]) -> None:
             "Gemini API key": "secrets.GEMINI_API_KEY",
             "local Gemini runner": "google-github-actions/run-gemini-cli",
         },
+        cache,
     )
 
 
-def _check_codeql_workflow(errors: list[str]) -> None:
-    _check_documentation_only_filter(errors, CODEQL_WORKFLOW, "pull_request")
+def _check_codeql_workflow(errors: list[str], cache: dict[Path, str | None] | None = None) -> None:
+    _check_documentation_only_filter(errors, CODEQL_WORKFLOW, "pull_request", cache)
     _check_file_fragments(
         errors,
         CODEQL_WORKFLOW,
@@ -476,21 +558,23 @@ def _check_codeql_workflow(errors: list[str]) -> None:
             "CodeQL analysis": "github/codeql-action/analyze@",
             "Python analysis": "language: [actions, python]",
         },
+        cache,
     )
 
 
 def check() -> list[str]:
     """Return support-matrix consistency errors."""
     errors: list[str] = []
+    cache: dict[Path, str | None] = {}
     versions = _check_pyproject(errors)
     if versions:
-        _check_ci(errors, versions)
+        _check_ci(errors, versions, cache)
         _check_support_policy(errors, versions)
-        _check_release_workflows(errors)
+        _check_release_workflows(errors, cache)
         _check_release_docs(errors)
-        _check_security_workflow(errors)
-        _check_antigravity_workflow(errors)
-        _check_codeql_workflow(errors)
+        _check_security_workflow(errors, cache)
+        _check_antigravity_workflow(errors, cache)
+        _check_codeql_workflow(errors, cache)
     return errors
 
 
