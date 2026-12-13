@@ -190,3 +190,56 @@ def test_axis_beyond_float32_integer_range_keeps_opencv(monkeypatch: pytest.Monk
     assert not calls
     assert result.shape == (depth + 1, 1, 1, 1)
     assert result[-1, 0, 0, 0] == volume[-1, 0, 0, 0]
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=_DTYPE_IDS)
+@pytest.mark.parametrize(
+    ("channels", "size", "expect_take"),
+    [
+        (1, (4, 5, 12), False),
+        (2, (4, 5, 12), True),
+        (3, (4, 5, 12), True),
+        (9, (4, 11, 5), True),
+        (4, (4, 11, 13), False),
+        (5, (4, 11, 13), True),
+        (9, (4, 11, 13), True),
+    ],
+    ids=[
+        "c1_mixed_cv",
+        "c2_mixed_take",
+        "c3_mixed_take",
+        "c9_mixed_take",
+        "c4_up_cv",
+        "c5_up_take",
+        "c9_up_take",
+    ],
+)
+def test_unchanged_depth_xy_nearest_take_routing(
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: type[np.generic],
+    channels: int,
+    size: tuple[int, int, int],
+    expect_take: bool,
+) -> None:
+    volume = _volume((4, 8, 9, channels), dtype)
+    calls = _spy_take(monkeypatch)
+
+    result = resize3d(volume, size, interpolation=cv2.INTER_NEAREST)
+
+    assert (calls == [size]) is expect_take
+    assert result.dtype == volume.dtype
+    np.testing.assert_array_equal(result, _opencv_nearest(volume, size))
+
+
+def test_unchanged_depth_xy_nearest_take_strided_unit_axis_and_antialias(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = _volume((2, 16, 18, 5), np.float16)
+    strided_unit_d = base[:1, ::2, ::2, :]
+    calls = _spy_take(monkeypatch)
+
+    mixed_result = resize3d(strided_unit_d, (1, 5, 12), interpolation=cv2.INTER_NEAREST)
+    assert calls == [(1, 5, 12)]
+    np.testing.assert_array_equal(mixed_result, _opencv_nearest(strided_unit_d, (1, 5, 12)))
+
+    calls.clear()
+    resize3d(strided_unit_d, (1, 5, 12), interpolation=cv2.INTER_NEAREST, antialias=True)
+    assert not calls
