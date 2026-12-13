@@ -477,3 +477,83 @@ def test_warp_affine3d_xy_nearest_changed_depth_keeps_true_3d_sampling(
     result = warp_affine3d(volume, matrix, size, cv2.INTER_NEAREST)
 
     np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("container", ["numpy", "torch"])
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize(
+    ("interpolation", "border_mode", "border_value"),
+    [
+        (cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, None),
+        (cv2.INTER_NEAREST, cv2.BORDER_REPLICATE, None),
+        (cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, 12.6),
+        (cv2.INTER_LINEAR, cv2.BORDER_CONSTANT, None),
+    ],
+)
+def test_warp_affine3d_xy_uint8_nearest_direct_cast_and_restoration(
+    container: str,
+    batched: bool,
+    interpolation: int,
+    border_mode: int,
+    border_value: float | None,
+) -> None:
+    rng = np.random.default_rng(3290)
+    shape = (2, 4, 8, 10, 3) if batched else (4, 8, 10, 3)
+    volume_np = rng.integers(0, 256, size=shape, dtype=np.uint8)
+    # Pure XY translation with half-voxel ties and out-of-bounds edges.
+    matrix = _translation(x=1.5, y=-2.5)
+    size = (4, 8, 10)
+    grid = _affine_grid(_inverse_matrix(_normalize_matrix(matrix)), (4, 8, 10), 3, size)
+
+    fill = 0.0 if border_value is None else border_value
+    working = torch.from_numpy(volume_np.copy())
+    if not batched:
+        working = working.unsqueeze(0)
+    working_ncdhw = working.permute(0, 4, 1, 2, 3).to(torch.float32)
+    grid_t = grid.unsqueeze(0).expand(working_ncdhw.shape[0], -1, -1, -1, -1)
+    mode = "nearest" if interpolation == cv2.INTER_NEAREST else "bilinear"
+    padding_mode = "zeros" if border_mode == cv2.BORDER_CONSTANT else "border"
+    with torch.no_grad():
+        ref = torch.nn.functional.grid_sample(
+            working_ncdhw - fill if (border_mode == cv2.BORDER_CONSTANT and fill != 0.0) else working_ncdhw,
+            grid_t,
+            mode=mode,
+            padding_mode=padding_mode,
+            align_corners=False,
+        )
+        if border_mode == cv2.BORDER_CONSTANT and fill != 0.0:
+            ref = ref.add_(fill)
+        expected_ncdhw = torch.clamp(ref, 0.0, 255.0).add_(0.5).to(torch.uint8)
+
+    if container == "numpy":
+        result = warp_affine3d(
+            volume_np,
+            matrix,
+            size,
+            interpolation=interpolation,
+            border_mode=border_mode,
+            border_value=border_value,
+        )
+        expected_np = expected_ncdhw.permute(0, 2, 3, 4, 1).numpy()
+        if not batched:
+            expected_np = expected_np[0]
+        assert result.dtype == np.uint8
+        if interpolation == cv2.INTER_NEAREST:
+            np.testing.assert_array_equal(result, expected_np)
+        else:
+            np.testing.assert_allclose(result, expected_np, atol=1, rtol=0)
+    else:
+        volume_t = torch.from_numpy(volume_np.copy())
+        volume_t = volume_t.permute(0, 4, 1, 2, 3) if batched else volume_t.permute(3, 0, 1, 2)
+        result_t = warp_affine3d(
+            volume_t,
+            matrix,
+            size,
+            interpolation=interpolation,
+            border_mode=border_mode,
+            border_value=border_value,
+        )
+        expected_t = expected_ncdhw if batched else expected_ncdhw.squeeze(0)
+        assert result_t.dtype == torch.uint8
+        atol = 0 if interpolation == cv2.INTER_NEAREST else 1
+        torch.testing.assert_close(result_t, expected_t, rtol=0, atol=atol)

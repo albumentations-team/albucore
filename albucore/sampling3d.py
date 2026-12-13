@@ -73,8 +73,9 @@ def _sample3d_torch_cpu_batch_native(
     working_volume = volumes if volumes.dtype == torch.float32 else volumes.to(torch.float32)
     grid = sampling_grid.unsqueeze(0).expand(volumes.shape[0], -1, -1, -1, -1)
 
+    has_fill = border_mode == cv2.BORDER_CONSTANT and bool(np.any(border_values))
     with torch.no_grad():
-        if border_mode == cv2.BORDER_CONSTANT and np.any(border_values):
+        if has_fill:
             fill = torch.from_numpy(border_values).reshape(1, volumes.shape[1], 1, 1, 1)
             result = torch_f.grid_sample(
                 working_volume - fill,
@@ -92,7 +93,10 @@ def _sample3d_torch_cpu_batch_native(
                 align_corners=False,
             )
         if volumes.dtype == torch.uint8:
-            result = _restore_uint8(result)
+            if interpolation == cv2.INTER_NEAREST and not has_fill:
+                result = result.to(torch.uint8)
+            else:
+                result = _restore_uint8(result)
         elif volumes.dtype == torch.float16:
             result = result.to(torch.float16)
     return result
