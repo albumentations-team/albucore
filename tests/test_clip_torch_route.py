@@ -190,3 +190,63 @@ def test_torch_route_keeps_numpy_for_unwrappable_output_only(torch_route, dtype,
     assert not torch_route
     assert result is destination
     np.testing.assert_array_equal(np.asarray(result, dtype=dtype), np.clip(source, 0, 1))
+
+
+@pytest.mark.parametrize("kind", ["contiguous", "crop", "step", "negative", "readonly"])
+@pytest.mark.parametrize("use_out", [False, True, "negative_out"])
+def test_torch_route_float32_to_float16_clip(monkeypatch, kind, use_out):
+    monkeypatch.setattr(utils, "_CLIP_FLOAT32_TO_HALF_TORCH_MIN_ELEMENTS", 0)
+    special = np.array(
+        [-np.inf, -1.5, -0.0, 0.0, 1e-10, 6e-8, 0.5 + 2**-12, 0.5 + 2**-11, 1.0 - 2**-12, 1.0, 1.5, np.inf],
+        dtype=np.float32,
+    )
+    base = np.resize(special, (6, 10, 3)).astype(np.float32)
+    source = {
+        "contiguous": base,
+        "crop": base[1:-1, 2:-2],
+        "step": base[::2, ::2],
+        "negative": base[::-1, ::-1],
+        "readonly": base.copy(),
+    }[kind]
+    if kind == "readonly":
+        source.flags.writeable = False
+    original = source.copy()
+
+    expected = np.clip(source, 0, 1).astype(np.float16)
+    if use_out == "negative_out":
+        backing = np.empty(source.shape, dtype=np.float16)
+        destination = backing[:, ::-1, :]
+    elif use_out:
+        destination = np.empty(source.shape, dtype=np.float16)
+    else:
+        destination = None
+
+    result = clip(source, np.float16, out=destination)
+
+    assert result.dtype == np.float16
+    if destination is not None:
+        assert result is destination
+    _assert_same_values(result, expected)
+    np.testing.assert_array_equal(source, original)
+
+
+def test_clip_owned_float32_to_float16_and_filtering(monkeypatch):
+    from albucore.filtering import convolve, linear_transformation_rgb
+
+    monkeypatch.setattr(utils, "_CLIP_FLOAT32_TO_HALF_TORCH_MIN_ELEMENTS", 0)
+    rng = np.random.default_rng(366)
+    img = rng.uniform(-0.2, 1.2, (32, 48, 3)).astype(np.float16)
+    img_orig = img.copy()
+
+    kernel = np.array([[0.0, -0.5, 0.0], [-0.5, 3.0, -0.5], [0.0, -0.5, 0.0]], dtype=np.float32)
+    conv_out = convolve(img, kernel)
+    assert conv_out.dtype == np.float16
+    assert conv_out.min() >= 0.0
+    assert conv_out.max() <= 1.0
+
+    matrix = np.array([[1.1, 0.1, -0.1], [0.0, 1.0, 0.2], [-0.1, 0.0, 1.2]], dtype=np.float32)
+    rgb_out = linear_transformation_rgb(img, matrix)
+    assert rgb_out.dtype == np.float16
+    assert rgb_out.min() >= 0.0
+    assert rgb_out.max() <= 1.0
+    np.testing.assert_array_equal(img, img_orig)

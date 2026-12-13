@@ -62,6 +62,7 @@ _MACOS_ARM64_CLIP_TORCH_WINDOWS: dict[np.dtype, tuple[int, int]] = {
 _CLIP_TORCH_WINDOWS: dict[np.dtype, tuple[int, int]] = (
     _LINUX_X86_64_CLIP_TORCH_WINDOWS if _LINUX_X86_64 else _MACOS_ARM64_CLIP_TORCH_WINDOWS if _MACOS_ARM64 else {}
 )
+_CLIP_FLOAT32_TO_HALF_TORCH_MIN_ELEMENTS = 0 if _LINUX_X86_64 else 8_192 if _MACOS_ARM64 else sys.maxsize
 
 _TENSOR_CHANNEL_AXES: dict[TensorLayout, int] = {"CHW": 0, "NCHW": 1, "CDHW": 0, "NCDHW": 1}
 _TORCH_DTYPES: dict[np.dtype | type | torch.dtype, torch.dtype] = {
@@ -338,6 +339,44 @@ def _clip_torch(img: np.ndarray, max_value: float, out: np.ndarray | None) -> np
     return out
 
 
+def _clip_float32_to_float16_torch(
+    img: np.ndarray,
+    max_value: float,
+    out: np.ndarray | None,
+    *,
+    inplace: bool = False,
+) -> np.ndarray:
+    if not img.flags.writeable or (img.ndim and min(img.strides) < 0):
+        # ``torch.from_numpy`` rejects negative strides and warns on read-only storage.
+        img = np.array(img, copy=True, order="K")
+        inplace = False
+    source = torch.from_numpy(img)
+    clipped = source.clamp_(0, max_value) if inplace else source.clamp(0, max_value)
+    if out is None:
+        return clipped.to(torch.float16).numpy()
+    torch.from_numpy(out).copy_(clipped)
+    return out
+
+
+def _clip_owned_float32_to_float16(img: NDArray[np.float32]) -> NDArray[np.float16]:
+    """Clip an owned float32 buffer in place and narrow it to float16."""
+    max_value = MAX_VALUES_BY_DTYPE[np.float16]
+    if (
+        img.size >= _CLIP_FLOAT32_TO_HALF_TORCH_MIN_ELEMENTS
+        and _torch_can_wrap(img)
+        and img.flags.writeable
+        and (not img.ndim or min(img.strides) >= 0)
+    ):
+        return cast("NDArray[np.float16]", _clip_float32_to_float16_torch(img, max_value, None, inplace=True))
+    return cast("NDArray[np.float16]", np.clip(img, 0, max_value, out=img).astype(np.float16, copy=False))
+
+
+def _can_clip_torch_out(out: np.ndarray | None, target_dtype: np.dtype | type[np.generic]) -> bool:
+    return out is None or (
+        out.dtype == target_dtype and _torch_can_wrap(out) and (not out.ndim or min(out.strides) >= 0)
+    )
+
+
 def _clip_numpy(img: np.ndarray, dtype: np.dtype | type[np.generic] | None, out: np.ndarray | None) -> np.ndarray:
     if dtype is None:
         inferred_dtype = img.dtype if out is None else out.dtype
@@ -346,22 +385,26 @@ def _clip_numpy(img: np.ndarray, dtype: np.dtype | type[np.generic] | None, out:
     else:
         max_value = MAX_VALUES_BY_DTYPE[dtype]
     if img.dtype == np.uint8 and dtype == np.uint8:
-        if out is None:
-            return img.copy(order="K")
-        if out is not img:
+        if out is not None and out is not img:
             np.copyto(out, img)
-        return out
+        return img.copy(order="K") if out is None else out
     window = _CLIP_TORCH_WINDOWS.get(img.dtype)
     if (
         window is not None
         and dtype == img.dtype
         and window[0] <= img.size <= window[1]
         and _torch_can_wrap(img)
-        and (
-            out is None or (out.dtype == img.dtype and _torch_can_wrap(out) and (not out.ndim or min(out.strides) >= 0))
-        )
+        and _can_clip_torch_out(out, img.dtype)
     ):
         return _clip_torch(img, max_value, out)
+    if (
+        img.dtype == np.float32
+        and dtype == np.float16
+        and img.size >= _CLIP_FLOAT32_TO_HALF_TORCH_MIN_ELEMENTS
+        and _torch_can_wrap(img)
+        and _can_clip_torch_out(out, np.float16)
+    ):
+        return _clip_float32_to_float16_torch(img, max_value, out)
     if img.dtype == np.float16 and dtype == np.float16:
         result = _clip_float16_opencv(
             cast("NDArray[np.float16]", img),
