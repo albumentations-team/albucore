@@ -114,3 +114,37 @@ def test_two_channel_uint8_nearest_remap_strided_input_and_dst() -> None:
     assert result is destination
     np.testing.assert_array_equal(destination, expected[..., ::-1])
     assert not padded[:, _MAP_SHAPE[1] :].any()
+
+
+@pytest.mark.parametrize("channels", [1, 2, 3, 4, 9])
+@pytest.mark.parametrize("border_value", [None, 0, 0.0, -0.0])
+@pytest.mark.parametrize("dst_mode", ["none", "contiguous", "strided"])
+def test_float16_nearest_remap_zero_fill_and_dst(
+    channels: int,
+    border_value: float | None,
+    dst_mode: str,
+) -> None:
+    map_x, map_y = _tie_maps()
+    image = _image(np.float16, channels)
+    expected = remap(
+        image.astype(np.float32),
+        map_x,
+        map_y,
+        cv2.INTER_NEAREST,
+        cv2.BORDER_CONSTANT,
+        border_value,
+    ).astype(np.float16)
+
+    if dst_mode == "contiguous":
+        dst = np.empty((*_MAP_SHAPE, channels), dtype=np.float16)
+    elif dst_mode == "strided":
+        dst = np.empty((*_MAP_SHAPE, channels * 2), dtype=np.float16)[..., ::2]
+    else:
+        dst = None
+
+    result = remap(image, map_x, map_y, cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, border_value, dst=dst)
+
+    if dst is not None:
+        assert result is dst
+    assert result.dtype == np.float16
+    np.testing.assert_array_equal(result.view(np.uint16), expected.view(np.uint16))
