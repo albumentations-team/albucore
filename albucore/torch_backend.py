@@ -257,6 +257,31 @@ def quantize_uint8_torch(
     return cast("NDArray[np.uint8]", result.numpy())
 
 
+def _row_parameter_tensor(
+    value: float | np.ndarray,
+    image_shape: tuple[int, ...],
+    width: int,
+    channels: int,
+) -> torch.Tensor | None:
+    """Create a float32 row-tiled (width * channels) or full-field 2D Torch parameter."""
+    if not isinstance(value, np.ndarray):
+        return torch.full((width * channels,), float(value), dtype=torch.float32)
+    value_float32 = value.astype(np.float32, copy=False)
+    if not value_float32.flags.writeable or any(stride < 0 for stride in value_float32.strides):
+        value_float32 = value_float32.copy()
+    if value_float32.ndim == 0:
+        return torch.full((width * channels,), float(value_float32), dtype=torch.float32)
+    if value_float32.shape == (channels,):
+        if not value_float32.flags.c_contiguous:
+            value_float32 = np.ascontiguousarray(value_float32)
+        return torch.from_numpy(value_float32).repeat(width)
+    if value_float32.shape == image_shape:
+        if not value_float32.flags.c_contiguous:
+            value_float32 = np.ascontiguousarray(value_float32)
+        return torch.from_numpy(value_float32).reshape(-1, width * channels)
+    return None
+
+
 def normalize_float16_torch(
     img: NDArray[np.float16],
     mean: float | np.ndarray,
@@ -268,13 +293,26 @@ def normalize_float16_torch(
     """Write the rounded fused result into half storage without a Tensor-owned return view."""
     if img.shape[-1] <= 1 or not img.flags.c_contiguous or not _is_half_torch_compatible(img, minimum_elements):
         return None
+    channels = img.shape[-1]
+    width = img.shape[-2]
+    mean_row = _row_parameter_tensor(mean, img.shape, width, channels)
+    denominator_row = _row_parameter_tensor(denominator, img.shape, width, channels)
+    if mean_row is not None and denominator_row is not None:
+        rows = torch.from_numpy(img).reshape(-1, width * channels)
+        result = np.empty_like(img) if out is None else out
+        direct = result.flags.c_contiguous and all(stride >= 0 for stride in result.strides)
+        destination = torch.from_numpy(result).reshape(rows.shape) if direct else torch.empty_like(rows)
+        torch.addcmul(-mean_row * denominator_row, rows, denominator_row, out=destination)
+        if not direct:
+            np.copyto(result, destination.numpy().reshape(img.shape))
+        return result
     # Type promotion narrows 0-D float32 controls to float16 next to a half image, losing or overflowing the bias.
     if not isinstance(mean, np.ndarray):
         mean = np.array([mean], dtype=np.float32)
     if not isinstance(denominator, np.ndarray):
         denominator = np.array([denominator], dtype=np.float32)
-    mean_tensor = _parameter_tensor(mean, img.ndim, img.shape[-1])
-    denominator_tensor = _parameter_tensor(denominator, img.ndim, img.shape[-1])
+    mean_tensor = _parameter_tensor(mean, img.ndim, channels)
+    denominator_tensor = _parameter_tensor(denominator, img.ndim, channels)
     image = torch.from_numpy(img)
     result = np.empty_like(img) if out is None else out
     direct = all(stride >= 0 for stride in result.strides)
