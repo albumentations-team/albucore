@@ -276,8 +276,11 @@ def test_normalize_float16_row_tiled_controls(shape, output_mode):
 
 
 @pytest.mark.parametrize("dtype_name", ["uint8", "float32"])
-@pytest.mark.parametrize(("shape", "layout"), [((4, 3, 12, 16), "NCHW"), ((2, 9, 12, 16), "NCHW"), ((2, 3, 4, 6, 8), "NCDHW")])
-@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img"])
+@pytest.mark.parametrize(
+    ("shape", "layout"),
+    [((4, 1, 12, 16), "NCHW"), ((4, 3, 12, 16), "NCHW"), ((2, 9, 12, 16), "NCHW"), ((2, 3, 4, 6, 8), "NCDHW")],
+)
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "out_strided"])
 def test_normalize_tensor_batch_shared_channel_controls(dtype_name, shape, layout, output_mode):
     import torch
 
@@ -301,12 +304,23 @@ def test_normalize_tensor_batch_shared_channel_controls(dtype_name, shape, layou
     d_b = denom.reshape(1, channels, *([1] * (len(shape) - 2)))
     expected = (img_np.astype(np.float32) - m_b) * d_b
 
-    out = torch.empty(shape, dtype=torch.float32) if output_mode == "out_separate" else img if output_mode == "out_img" else None
+    backing = None
+    if output_mode == "out_separate":
+        out = torch.empty(shape, dtype=torch.float32)
+    elif output_mode == "out_img":
+        out = img
+    elif output_mode == "out_strided":
+        backing = torch.full((*shape[:-1], shape[-1] * 2), -99.0, dtype=torch.float32)
+        out = backing[..., ::2]
+    else:
+        out = None
     result = normalize(img, mean, denom, layout=layout, out=out)
 
     assert result.dtype == torch.float32
     if out is not None:
         assert result is out
+        if backing is not None:
+            np.testing.assert_array_equal(backing[..., 1::2].numpy(), -99.0)
     else:
         assert result is not img
         assert result.is_contiguous()

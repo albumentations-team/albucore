@@ -859,13 +859,10 @@ def _normalize_uint8_tensor(
 ) -> torch.Tensor | None:
     if img.dtype != torch.uint8:
         return None
-    return _normalize_uint8_tensor_storage(img, mean, denominator, out=out) or _normalize_uint8_tensor_planar(
-        img,
-        mean,
-        denominator,
-        layout,
-        out=out,
-    )
+    storage_result = _normalize_uint8_tensor_storage(img, mean, denominator, out=out)
+    if storage_result is not None:
+        return storage_result
+    return _normalize_uint8_tensor_planar(img, mean, denominator, layout, out=out)
 
 
 def _normalize_tensor(
