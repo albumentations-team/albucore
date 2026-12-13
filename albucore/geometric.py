@@ -450,7 +450,12 @@ def _warp_nearest(
     # Pixel views need adjacent channels, and OpenCV also needs adjacent pixels in its output.
     source = img if img.strides[-1] == img.itemsize else np.ascontiguousarray(img)
     dense = result.strides[1:] == (channels * result.itemsize, result.itemsize)
-    target = result if dense else np.ascontiguousarray(result)
+    if dense:
+        target = result
+    elif border_mode == cv2.BORDER_TRANSPARENT:
+        target = np.ascontiguousarray(result)
+    else:
+        target = np.empty_like(result, order="C")
     if img.dtype == np.float16:
         _warp_nearest_into(
             perspective,

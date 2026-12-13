@@ -1432,3 +1432,53 @@ def test_float16_warp_and_remap_cast_directly_into_dst(
     assert result is dst
     assert result.dtype == np.float16
     np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float16])
+@pytest.mark.parametrize("dst_layout", ["chw_transposed", "gap_strided", "negative_stride"])
+@pytest.mark.parametrize("border_mode", [cv2.BORDER_CONSTANT, cv2.BORDER_TRANSPARENT])
+@pytest.mark.parametrize("op", ["warp_affine", "warp_perspective"])
+def test_warp_nearest_strided_dst_overwrite_and_transparent(
+    dtype: type[np.uint8] | type[np.float16],
+    dst_layout: str,
+    border_mode: int,
+    op: str,
+) -> None:
+    from albucore.geometric import warp_affine, warp_perspective
+
+    rng = np.random.default_rng(348)
+    h, w, c = 16, 20, 3
+    img = (
+        rng.integers(10, 200, (h, w, c), dtype=np.uint8)
+        if dtype is np.uint8
+        else rng.uniform(1.0, 10.0, (h, w, c)).astype(np.float16)
+    )
+
+    sentinel = 77 if dtype is np.uint8 else np.float16(77.0)
+    if dst_layout == "chw_transposed":
+        backing = np.full((c, h, w), sentinel, dtype=dtype)
+        dst = backing.transpose(1, 2, 0)
+    elif dst_layout == "gap_strided":
+        backing = np.full((h, w * 2, c), sentinel, dtype=dtype)
+        dst = backing[:, ::2, :]
+    else:
+        backing = np.full((h, w, c), sentinel, dtype=dtype)
+        dst = backing[:, ::-1, :]
+
+    expected_dst = dst.copy()
+    if op == "warp_affine":
+        m = np.array([[1.0, 0.0, 3.0], [0.0, 1.0, 2.0]], dtype=np.float32)
+        expected = warp_affine(img, m, (w, h), flags=cv2.INTER_NEAREST, border_mode=border_mode, dst=expected_dst)
+        result = warp_affine(img, m, (w, h), flags=cv2.INTER_NEAREST, border_mode=border_mode, dst=dst)
+    else:
+        m = np.array([[1.0, 0.0, 3.0], [0.0, 1.0, 2.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+        expected = warp_perspective(img, m, (w, h), flags=cv2.INTER_NEAREST, border_mode=border_mode, dst=expected_dst)
+        result = warp_perspective(img, m, (w, h), flags=cv2.INTER_NEAREST, border_mode=border_mode, dst=dst)
+
+    assert result is dst
+    np.testing.assert_array_equal(result, expected)
+    if border_mode == cv2.BORDER_TRANSPARENT:
+        np.testing.assert_array_equal(result[:2, :, :], sentinel)
+        np.testing.assert_array_equal(result[:, :3, :], sentinel)
+    if dst_layout == "gap_strided":
+        np.testing.assert_array_equal(backing[:, 1::2, :], sentinel)
