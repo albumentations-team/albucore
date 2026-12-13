@@ -1408,6 +1408,14 @@ def _multiply_add_uint8_scalar_table(factor: float, value: float) -> NDArray[np.
     return clip(_UINT8_DOMAIN_FLOAT32 * factor + value, np.uint8)
 
 
+def _multiply_add_uint8_vector_table(factor: float | np.ndarray, value: float | np.ndarray) -> NDArray[np.uint8]:
+    if isinstance(factor, np.ndarray) and factor.shape != ():
+        factor = factor.reshape(1, 1, -1)
+    if isinstance(value, np.ndarray) and value.shape != ():
+        value = value.reshape(1, 1, -1)
+    return clip(np.asarray(_UINT8_DOMAIN_FLOAT32_COL * factor + value, dtype=np.float32), np.uint8)
+
+
 def _multiply_add_lut(
     img: NDArray[np.uint8],
     factor: float | np.ndarray,
@@ -1418,11 +1426,7 @@ def _multiply_add_lut(
     if isinstance(factor, (float, int)) and isinstance(value, (float, int)):
         table = _multiply_add_uint8_scalar_table(factor, value)
     else:
-        if isinstance(factor, np.ndarray) and factor.shape != ():
-            factor = factor.reshape(1, 1, -1)
-        if isinstance(value, np.ndarray) and value.shape != ():
-            value = value.reshape(1, 1, -1)
-        table = clip(np.asarray(_UINT8_DOMAIN_FLOAT32_COL * factor + value, dtype=np.float32), np.uint8)
+        table = _multiply_add_uint8_vector_table(factor, value)
     return _apply_uint8_lut(img, table, out=out)
 
 
@@ -1637,9 +1641,26 @@ def _multiply_add_tensor(
             return product.add_(half_value) if can_add_inplace else torch.add(product, half_value, out=out)
     factor_value = tensor_operand_to_numpy(factor, layout)
     bias_value = tensor_operand_to_numpy(value, layout)
-    if img.dtype == torch.uint8 and np.ndim(factor_value) == 0 and np.ndim(bias_value) == 0:
-        table = _multiply_add_uint8_scalar_table(float(factor_value), float(bias_value))
-        return _tensor_shared_uint8_lut(img, table, out=out)
+    if img.dtype == torch.uint8:
+        channels = get_num_channels(img, layout=layout)
+        factor_ok = np.ndim(factor_value) == 0 or (
+            isinstance(factor_value, np.ndarray) and factor_value.shape == (channels,)
+        )
+        bias_ok = np.ndim(bias_value) == 0 or (isinstance(bias_value, np.ndarray) and bias_value.shape == (channels,))
+        if factor_ok and bias_ok:
+            factor_converted = convert_value(factor_value, channels)
+            bias_converted = convert_value(bias_value, channels)
+            is_scalar_lut = np.ndim(factor_converted) == 0 and np.ndim(bias_converted) == 0
+            table = (
+                _multiply_add_uint8_scalar_table(float(factor_converted), float(bias_converted))
+                if is_scalar_lut
+                else _multiply_add_uint8_vector_table(factor_converted, bias_converted)
+            )
+            return (
+                _tensor_shared_uint8_lut(img, table, out=out)
+                if is_scalar_lut
+                else _apply_uint8_lut(img, table, out=out, layout=layout)
+            )
     if layout in ("NCHW", "NCDHW") and img.shape[0]:
         return _multiply_add_batch(img, factor_value, bias_value, layout, out=out)
     if (

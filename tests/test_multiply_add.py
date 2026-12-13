@@ -435,3 +435,31 @@ def test_multiply_add_uint8_shared_domain_all_levels() -> None:
     np.testing.assert_array_equal(vector_out, expected_vector)
 
     np.testing.assert_array_equal(_UINT8_DOMAIN_FLOAT32, domain_before)
+
+
+@pytest.mark.parametrize(("shape", "layout"), [((2, 3, 12, 16), "NCHW"), ((2, 9, 12, 16), "NCHW"), ((2, 3, 4, 6, 8), "NCDHW")])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img"])
+def test_multiply_add_uint8_tensor_batch_channel_vectors(shape: tuple[int, ...], layout: str, output_mode: str) -> None:
+    import torch
+
+    rng = np.random.default_rng(328)
+    channels = shape[1]
+    img_np = rng.integers(0, 256, size=shape, dtype=np.uint8)
+    factor = np.linspace(0.5, 1.5, channels, dtype=np.float32)
+    value = np.arange(channels, dtype=np.float32) - 1.0
+    img = torch.from_numpy(img_np.copy()).contiguous()
+
+    f_b = factor.reshape(1, channels, *([1] * (len(shape) - 2)))
+    v_b = value.reshape(1, channels, *([1] * (len(shape) - 2)))
+    expected = np.clip(img_np.astype(np.float32) * f_b + v_b, 0, 255).astype(np.uint8)
+
+    out = torch.empty_like(img) if output_mode == "out_separate" else img if output_mode == "out_img" else None
+    result = multiply_add(img, factor, value, layout=layout, out=out)  # type: ignore[arg-type]
+
+    if out is not None:
+        assert result is out
+    else:
+        assert result is not img
+        assert result.is_contiguous()
+        np.testing.assert_array_equal(img.numpy(), img_np)
+    np.testing.assert_array_equal(result.numpy(), expected)
