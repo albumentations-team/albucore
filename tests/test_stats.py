@@ -891,3 +891,26 @@ def test_reduce_sum_float16_per_channel_keepdims_matches_parity(
     assert kept.shape == (1, 1, shape[-1])
     np.testing.assert_allclose(kept, expected, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(kept.reshape(-1), squeezed, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("channels", [1, 3, 4])
+@pytest.mark.parametrize("layout", ["contiguous", "readonly", "strided"])
+def test_mean_float16_per_channel_keepdims_matches_parity(channels: int, layout: str) -> None:
+    rng = np.random.default_rng(333)
+    base = rng.uniform(-2.0, 2.0, (24, 32, channels)).astype(np.float16)
+    base[0, 0] = np.float16(65504.0)
+    base[2, 0] = np.float16(-65504.0)
+    base[4, 0] = np.float16(6e-8)
+    base[6, 0] = np.float16(-6e-8)
+    image = base[::2, ::2] if layout == "strided" else base
+    if layout == "readonly":
+        image.flags.writeable = False
+
+    squeezed = mean(image, "per_channel", keepdims=False)
+    kept = mean(image, "per_channel", keepdims=True)
+    expected = image.mean(axis=(0, 1), dtype=np.float64, keepdims=True)
+
+    assert kept.dtype == np.float64
+    assert kept.shape == (1, 1, channels)
+    np.testing.assert_allclose(kept, expected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(kept.reshape(-1), squeezed)
