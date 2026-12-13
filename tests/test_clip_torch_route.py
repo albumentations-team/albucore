@@ -192,20 +192,21 @@ def test_torch_route_keeps_numpy_for_unwrappable_output_only(torch_route, dtype,
     np.testing.assert_array_equal(np.asarray(result, dtype=dtype), np.clip(source, 0, 1))
 
 
+@pytest.mark.parametrize("shape", [(6, 10, 3), (6, 10, 6), (2, 6, 10, 3)])
 @pytest.mark.parametrize("kind", ["contiguous", "crop", "step", "negative", "readonly"])
 @pytest.mark.parametrize("use_out", [False, True, "negative_out"])
-def test_torch_route_float32_to_float16_clip(monkeypatch, kind, use_out):
+def test_torch_route_float32_to_float16_clip(monkeypatch, shape, kind, use_out):
     monkeypatch.setattr(utils, "_CLIP_FLOAT32_TO_HALF_TORCH_MIN_ELEMENTS", 0)
     special = np.array(
         [-np.inf, -1.5, -0.0, 0.0, 1e-10, 6e-8, 0.5 + 2**-12, 0.5 + 2**-11, 1.0 - 2**-12, 1.0, 1.5, np.inf],
         dtype=np.float32,
     )
-    base = np.resize(special, (6, 10, 3)).astype(np.float32)
+    base = np.resize(special, shape).astype(np.float32)
     source = {
         "contiguous": base,
-        "crop": base[1:-1, 2:-2],
-        "step": base[::2, ::2],
-        "negative": base[::-1, ::-1],
+        "crop": base[..., 1:-1, 2:-2, :],
+        "step": base[..., ::2, ::2, :],
+        "negative": base[..., ::-1, ::-1, :],
         "readonly": base.copy(),
     }[kind]
     if kind == "readonly":
@@ -215,7 +216,7 @@ def test_torch_route_float32_to_float16_clip(monkeypatch, kind, use_out):
     expected = np.clip(source, 0, 1).astype(np.float16)
     if use_out == "negative_out":
         backing = np.empty(source.shape, dtype=np.float16)
-        destination = backing[:, ::-1, :]
+        destination = backing[..., ::-1, :]
     elif use_out:
         destination = np.empty(source.shape, dtype=np.float16)
     else:
@@ -228,6 +229,16 @@ def test_torch_route_float32_to_float16_clip(monkeypatch, kind, use_out):
         assert result is destination
     _assert_same_values(result, expected)
     np.testing.assert_array_equal(source, original)
+
+
+def test_torch_route_float32_to_float16_singleton_unaligned_stride(monkeypatch):
+    monkeypatch.setattr(utils, "_CLIP_FLOAT32_TO_HALF_TORCH_MIN_ELEMENTS", 0)
+    source = np.ndarray((1, 3, 1), dtype=np.float32, buffer=bytearray(12), strides=(1, 4, 4))
+    source[...] = np.array([[[-0.5], [0.25], [1.5]]], dtype=np.float32)
+
+    result = clip(source, np.float16)
+    assert result.dtype == np.float16
+    _assert_same_values(result, np.clip(source, 0, 1).astype(np.float16))
 
 
 def test_clip_owned_float32_to_float16_and_filtering(monkeypatch):

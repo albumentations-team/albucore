@@ -325,7 +325,9 @@ def clip(
 
 def _torch_can_wrap(array: np.ndarray) -> bool:
     # ``torch.from_numpy`` rejects non-native byte order and byte strides that are not multiples of the item size.
-    return array.dtype.isnative and array.flags.aligned
+    return (
+        array.dtype.isnative and array.flags.aligned and all(stride % array.itemsize == 0 for stride in array.strides)
+    )
 
 
 def _clip_torch(img: np.ndarray, max_value: float, out: np.ndarray | None) -> np.ndarray:
