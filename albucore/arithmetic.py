@@ -49,6 +49,9 @@ from albucore.weighted import (
 )
 
 _NUMPY_OPERATIONS = {"multiply": np.multiply, "add": np.add, "power": np.power}
+_UINT8_DOMAIN_FLOAT32: NDArray[np.float32] = np.arange(256, dtype=np.float32)
+_UINT8_DOMAIN_FLOAT32.setflags(write=False)
+_UINT8_DOMAIN_FLOAT32_COL: NDArray[np.float32] = _UINT8_DOMAIN_FLOAT32.reshape(256, 1, 1)
 
 _PreparedValue: TypeAlias = float | int | np.floating[Any] | np.ndarray
 _FLOAT32_COMPATIBLE_OPERAND_DTYPES: frozenset[np.dtype[Any]] = frozenset(
@@ -299,11 +302,12 @@ def _uint8_lut_table(
     value: float | np.ndarray,
     operation: Literal["add", "multiply", "power"],
 ) -> NDArray[np.uint8]:
-    domain: NDArray[np.float32] = np.arange(256, dtype=np.float32)
     operand = np.asarray(np.trunc(value) if operation == "add" else value, dtype=np.float32)
     if operand.ndim:
-        domain = domain.reshape(256, 1, 1)
+        domain = _UINT8_DOMAIN_FLOAT32_COL
         operand = operand.reshape(1, 1, -1)
+    else:
+        domain = _UINT8_DOMAIN_FLOAT32
     return clip(_NUMPY_OPERATIONS[operation](domain, operand), np.uint8)
 
 
@@ -1346,7 +1350,7 @@ def _multiply_add_numpy(
 
 
 def _multiply_add_uint8_scalar_table(factor: float, value: float) -> NDArray[np.uint8]:
-    return clip(np.arange(256, dtype=np.float32) * factor + value, np.uint8)
+    return clip(_UINT8_DOMAIN_FLOAT32 * factor + value, np.uint8)
 
 
 def _multiply_add_lut(
@@ -1356,7 +1360,6 @@ def _multiply_add_lut(
     *,
     out: NDArray[np.uint8] | None,
 ) -> NDArray[np.uint8]:
-    domain = np.arange(256, dtype=np.float32)
     if isinstance(factor, (float, int)) and isinstance(value, (float, int)):
         table = _multiply_add_uint8_scalar_table(factor, value)
     else:
@@ -1364,7 +1367,7 @@ def _multiply_add_lut(
             factor = factor.reshape(1, 1, -1)
         if isinstance(value, np.ndarray) and value.shape != ():
             value = value.reshape(1, 1, -1)
-        table = clip(np.asarray(domain.reshape(-1, 1, 1) * factor + value, dtype=np.float32), np.uint8)
+        table = clip(np.asarray(_UINT8_DOMAIN_FLOAT32_COL * factor + value, dtype=np.float32), np.uint8)
     return _apply_uint8_lut(img, table, out=out)
 
 
