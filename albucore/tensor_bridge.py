@@ -346,9 +346,16 @@ def dispatch_tensor_image(
 ) -> torch.Tensor:
     """Call an existing channel-last router and restore an image result to the input layout."""
     image_view = tensor_to_numpy_channel_last(image, layout)
+    dst_view = kwargs.get("dst")
+    has_batch_dst = (
+        isinstance(dst_view, np.ndarray)
+        and dst_view.ndim == image_view.ndim
+        and dst_view.shape[0] == image_view.shape[0]
+    )
     if layout in ("NCHW", "NCDHW"):
         batch_sources = []
         batch_results = []
+        batch_dsts = []
         for index, image_item in enumerate(image_view):
             batch_sources.append(image_item)
             item_args = tuple(
@@ -369,8 +376,17 @@ def dispatch_tensor_image(
             }
             item_result = numpy_router(image_item, *item_args, **item_kwargs)
             batch_results.append(item_result)
+            if has_batch_dst:
+                batch_dsts.append(item_kwargs["dst"])
         if len(batch_results) == 0:
-            return numpy_to_tensor_layout(numpy_router(image_view, *args, **kwargs), layout)
+            empty_result = numpy_router(image_view, *args, **kwargs)
+            if isinstance(dst_view, np.ndarray) and empty_result is dst_view:
+                return image
+            return numpy_to_tensor_layout(empty_result, layout)
+        if has_batch_dst and all(
+            result is item_dst for result, item_dst in zip(batch_results, batch_dsts, strict=True)
+        ):
+            return image
         if all(
             result is source
             or (
@@ -386,7 +402,7 @@ def dispatch_tensor_image(
         result = np.stack(batch_results)
     else:
         result = numpy_router(image_view, *args, **kwargs)
-    if result is image_view:
+    if result is image_view or (isinstance(dst_view, np.ndarray) and result is dst_view):
         return image
     return numpy_to_tensor_layout(result, cast("TensorLayout", layout))
 

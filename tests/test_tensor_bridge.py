@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 import torch
@@ -1043,3 +1044,75 @@ def test_float32_tensor_layout_keeps_original_split_threshold(monkeypatch: pytes
     monkeypatch.setattr(bridge, "_split_channel_last", spy)
     bridge.numpy_to_tensor_layout(np.zeros((96, 64, 3), dtype=np.float32), "CHW", contiguous=True)
     assert not calls
+
+
+@pytest.mark.parametrize("op", ["remap", "warp_affine", "warp_perspective"])
+@pytest.mark.parametrize("border_mode", [cv2.BORDER_CONSTANT, cv2.BORDER_TRANSPARENT])
+@pytest.mark.parametrize("dst_kind", ["channels_last", "strided", "chw"])
+def test_dispatch_tensor_image_skips_stack_when_dst_written(
+    op: str,
+    border_mode: int,
+    dst_kind: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import albucore.tensor_bridge as bridge
+    from albucore.geometric import remap, warp_affine, warp_perspective
+
+    rng = np.random.default_rng(337)
+    layout = "CHW" if dst_kind == "chw" else "NCHW"
+    shape = (3, 12, 16) if dst_kind == "chw" else (4, 3, 12, 16)
+    img_np = rng.integers(0, 256, shape, dtype=np.uint8)
+    img = torch.from_numpy(img_np.copy()).to(memory_format=torch.channels_last if layout == "NCHW" else torch.contiguous_format)
+
+    if op == "remap" and dst_kind != "channels_last":
+        pytest.skip("cv2.remap requires HWC-contiguous dst storage")
+    if dst_kind == "strided":
+        backing = torch.full((4, 3, 12, 32), 55, dtype=torch.uint8)
+        dst = backing[..., ::2]
+    elif dst_kind == "chw":
+        dst = torch.full(shape, 55, dtype=torch.uint8)
+    else:
+        dst = torch.full(shape, 55, dtype=torch.uint8).to(memory_format=torch.channels_last)
+
+    expected_dst = dst.clone()
+
+    def fail_stack(*args: Any, **kwargs: Any) -> np.ndarray:
+        msg = "np.stack should be skipped when dst is written through"
+        raise AssertionError(msg)
+
+    if op == "remap":
+        gy, gx = np.meshgrid(np.arange(12, dtype=np.float32), np.arange(16, dtype=np.float32), indexing="ij")
+        map_x = gx + np.float32(2.5)
+        map_y = gy - np.float32(1.5)
+        expected = remap(img.clone(), map_x, map_y, cv2.INTER_NEAREST, border_mode=border_mode, dst=expected_dst, layout=layout)
+        monkeypatch.setattr(bridge.np, "stack", fail_stack)
+        result = remap(img, map_x, map_y, cv2.INTER_NEAREST, border_mode=border_mode, dst=dst, layout=layout)
+    elif op == "warp_affine":
+        m = np.array([[1.0, 0.0, 2.5], [0.0, 1.0, 1.5]], dtype=np.float32)
+        expected = warp_affine(img.clone(), m, (16, 12), cv2.INTER_NEAREST, border_mode=border_mode, dst=expected_dst, layout=layout)
+        monkeypatch.setattr(bridge.np, "stack", fail_stack)
+        result = warp_affine(img, m, (16, 12), cv2.INTER_NEAREST, border_mode=border_mode, dst=dst, layout=layout)
+    else:
+        m = np.array([[1.0, 0.0, 2.5], [0.0, 1.0, 1.5], [0.0, 0.0, 1.0]], dtype=np.float32)
+        expected = warp_perspective(img.clone(), m, (16, 12), cv2.INTER_NEAREST, border_mode=border_mode, dst=expected_dst, layout=layout)
+        monkeypatch.setattr(bridge.np, "stack", fail_stack)
+        result = warp_perspective(img, m, (16, 12), cv2.INTER_NEAREST, border_mode=border_mode, dst=dst, layout=layout)
+
+    assert result is dst
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
+def test_dispatch_tensor_image_empty_batch_with_dst(monkeypatch: pytest.MonkeyPatch) -> None:
+    import albucore.tensor_bridge as bridge
+
+    img = torch.empty((0, 3, 12, 16), dtype=torch.uint8)
+    dst = torch.empty((0, 3, 12, 16), dtype=torch.uint8)
+    dst_view = bridge.tensor_to_numpy_channel_last(dst, "NCHW")
+
+    def fail_stack(*args: Any, **kwargs: Any) -> np.ndarray:
+        msg = "np.stack should not run on empty batch"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(bridge.np, "stack", fail_stack)
+    result = bridge.dispatch_tensor_image(img, "NCHW", lambda arr, dst=None: dst, dst=dst_view)
+    assert result is img
