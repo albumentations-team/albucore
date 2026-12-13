@@ -444,3 +444,19 @@ def test_remap3d_uint8_nearest_direct_cast_and_restoration(
         expected_t = expected_ncdhw if batched else expected_ncdhw.squeeze(0)
         assert result_t.dtype == torch.uint8
         torch.testing.assert_close(result_t, expected_t, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.float16, torch.float32])
+def test_remap3d_nonzero_vector_fill_preserves_input_and_matches_reference(dtype: torch.dtype) -> None:
+    rng = np.random.default_rng(324)
+    base_np = rng.integers(0, 256, size=(4, 6, 8, 3), dtype=np.uint8)
+    volume_np = base_np.astype(np.float32 if dtype == torch.float32 else np.float16 if dtype == torch.float16 else np.uint8)
+    volume_t = torch.from_numpy(volume_np).permute(3, 0, 1, 2).contiguous()
+    original_t = volume_t.clone()
+    grid = rng.uniform(-1.2, 1.2, size=(4, 6, 8, 3)).astype(np.float32)
+    fill = (11.0, 37.0, 203.0)
+
+    result = remap3d(volume_t, grid, interpolation=cv2.INTER_NEAREST, border_mode=cv2.BORDER_CONSTANT, border_value=fill)
+
+    torch.testing.assert_close(volume_t, original_t, rtol=0, atol=0)
+    assert result.dtype == dtype
