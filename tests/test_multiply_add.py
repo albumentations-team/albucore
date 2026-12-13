@@ -351,3 +351,64 @@ def test_multiply_add_float16_channel_vector_rows(
     if out is not None:
         assert result is out
     np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("control_kind", ["scalar", "vector", "full_field"])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img"])
+def test_multiply_add_half_tensor_owned_product(control_kind: str, output_mode: str) -> None:
+    import torch
+
+    rng = np.random.default_rng(351)
+    img_np = rng.uniform(-2.0, 2.0, (2, 3, 16, 20)).astype(np.float16)
+    img = torch.from_numpy(img_np.copy())
+
+    if control_kind == "scalar":
+        factor: float | np.ndarray | torch.Tensor = 1.25
+        value: float | np.ndarray | torch.Tensor = 0.5
+        expected_np = np.add(
+            np.multiply(img_np, np.float16(1.25), dtype=np.float16), np.float16(0.5), dtype=np.float16
+        )
+    elif control_kind == "vector":
+        factor_np = np.array([0.5, 1.25, 1.5], dtype=np.float32)
+        value_np = np.array([-0.5, 0.25, 0.75], dtype=np.float32)
+        factor = factor_np
+        value = value_np
+        f_b = factor_np.astype(np.float16).reshape(1, 3, 1, 1)
+        v_b = value_np.astype(np.float16).reshape(1, 3, 1, 1)
+        expected_np = np.add(np.multiply(img_np, f_b, dtype=np.float16), v_b, dtype=np.float16)
+    else:
+        factor_np = rng.uniform(0.5, 1.5, (2, 3, 16, 20)).astype(np.float16)
+        value_np = rng.uniform(-0.5, 0.5, (2, 3, 16, 20)).astype(np.float16)
+        factor = torch.from_numpy(factor_np.copy())
+        value = torch.from_numpy(value_np.copy())
+        expected_np = np.add(np.multiply(img_np, factor_np, dtype=np.float16), value_np, dtype=np.float16)
+
+    out = torch.empty_like(img) if output_mode == "out_separate" else img if output_mode == "out_img" else None
+    result = multiply_add(img, factor, value, layout="NCHW", out=out)
+
+    if out is not None:
+        assert result is out
+    else:
+        assert result is not img
+        np.testing.assert_array_equal(img.numpy(), img_np)
+    np.testing.assert_array_equal(result.numpy(), expected_np)
+
+
+def test_multiply_add_float16_torch_negative_stride_out() -> None:
+    from albucore.torch_backend import multiply_add_float16_torch
+
+    rng = np.random.default_rng(3510)
+    img = rng.uniform(-1.0, 1.0, (32, 48, 3)).astype(np.float16)
+    factor = np.array([0.5, 1.25, 1.5], dtype=np.float32)
+    value = np.array([-0.5, 0.25, 0.75], dtype=np.float32)
+    out_backing = np.empty((32, 48, 3), dtype=np.float16)
+    out = out_backing[:, ::-1, :]
+
+    result = multiply_add_float16_torch(img, factor, value, minimum_elements=1, out=out)
+    assert result is out
+    expected = np.add(
+        np.multiply(img, factor.astype(np.float16), dtype=np.float16),
+        value.astype(np.float16),
+        dtype=np.float16,
+    )
+    np.testing.assert_array_equal(result, expected)
