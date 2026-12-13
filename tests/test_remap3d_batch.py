@@ -174,3 +174,31 @@ def test_remap3d_batch_tensor_result_can_feed_a_trainable_torch_module() -> None
     layer(result).sum().backward()
 
     assert layer.weight.grad is not None
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.float16, torch.float32])
+@pytest.mark.parametrize("shape", [(4, 9, 4, 6, 8), (2, 4, 1, 6, 8), (2, 4, 4, 1, 8), (2, 4, 4, 6, 1)])
+def test_remap3d_batch_nearest_replicate_index_select_matches_grid_sample(
+    dtype: torch.dtype,
+    shape: tuple[int, int, int, int, int],
+) -> None:
+    rng = np.random.default_rng(336)
+    n, c, d, h, w = shape
+    vol = torch.from_numpy(rng.integers(0, 256, shape, dtype=np.uint8)).to(dtype).contiguous()
+    special = torch.tensor([-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, float("nan")], dtype=torch.float32)
+    out_shape = (3, 4, 5)
+    grid = special.repeat((3 * 4 * 5 * 3) // 8 + 1)[: 3 * 4 * 5 * 3].reshape(*out_shape, 3)
+
+    actual = remap3d(vol, grid, interpolation=cv2.INTER_NEAREST, border_mode=cv2.BORDER_REPLICATE)
+    assert actual.dtype == dtype
+    assert actual.shape == (n, c, *out_shape)
+    assert actual.is_contiguous()
+    assert actual.untyped_storage().data_ptr() != vol.untyped_storage().data_ptr()
+
+    expected = torch.stack(
+        [
+            remap3d(vol[i], grid, interpolation=cv2.INTER_NEAREST, border_mode=cv2.BORDER_REPLICATE)
+            for i in range(n)
+        ],
+    )
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

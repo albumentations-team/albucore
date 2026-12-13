@@ -366,7 +366,9 @@ def test_remap3d_contiguous_float32_batch_selects_preallocated_output(
 
     result = remap3d(volumes, grid, interpolation, border_mode, border_value)
 
-    expect_preallocated = batch_size == 8 and (interpolation == cv2.INTER_NEAREST or border_value is not None)
+    expect_preallocated = batch_size == 8 and (
+        (interpolation == cv2.INTER_NEAREST and border_mode != cv2.BORDER_REPLICATE) or border_value is not None
+    )
     assert (calls == 1) is expect_preallocated
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     torch.testing.assert_close(volumes, original_volume, rtol=0, atol=0)
