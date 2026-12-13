@@ -235,7 +235,7 @@ def test_normalize_float16_center_is_zero_for_large_denominator(width, denominat
     np.testing.assert_array_equal(normalize(image, float(image.flat[0]), denominator), 0)
 
 
-@pytest.mark.parametrize("shape", [(16, 24, 3), (12, 16, 9), (2, 12, 16, 3)])
+@pytest.mark.parametrize("shape", [(64, 96, 3), (48, 48, 9), (2, 64, 96, 3)])
 @pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "strided_out", "negative_out"])
 def test_normalize_float16_row_tiled_controls(shape, output_mode):
     rng = np.random.default_rng(364)
