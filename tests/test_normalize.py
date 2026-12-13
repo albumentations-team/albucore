@@ -233,3 +233,43 @@ def test_normalize_float16_scalar_preserves_infinity(shape, with_out):
 def test_normalize_float16_center_is_zero_for_large_denominator(width, denominator):
     image = np.full((1, width, 2), 0.7, dtype=np.float16)
     np.testing.assert_array_equal(normalize(image, float(image.flat[0]), denominator), 0)
+
+
+@pytest.mark.parametrize("shape", [(16, 24, 3), (12, 16, 9), (2, 12, 16, 3)])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "strided_out", "negative_out"])
+def test_normalize_float16_row_tiled_controls(shape, output_mode):
+    rng = np.random.default_rng(364)
+    channels = shape[-1]
+    img = rng.uniform(-1.0, 1.0, shape).astype(np.float16)
+    mean = np.linspace(0.31, 0.87, channels, dtype=np.float32)
+    denom = np.linspace(1.3, 2.73, channels, dtype=np.float32)
+
+    # Pin row 0 to exact float16-representable mean values to verify exact zero at the mean.
+    mean_f16 = mean.astype(np.float16)
+    mean = mean_f16.astype(np.float32)
+    img[..., 0, :channels] = mean_f16
+
+    expected = ((img.astype(np.float32) - mean) * denom).astype(np.float16)
+
+    if output_mode == "out_separate":
+        out = np.empty_like(img)
+    elif output_mode == "out_img":
+        img_orig = img.copy()
+        out = img
+    elif output_mode == "strided_out":
+        backing = np.empty((*shape[:-2], shape[-2] * 2, channels), dtype=np.float16)
+        out = backing[..., ::2, :]
+    elif output_mode == "negative_out":
+        backing = np.empty(shape, dtype=np.float16)
+        out = backing[..., ::-1, :]
+    else:
+        out = None
+
+    result = normalize(img, mean, denom, out=out)
+    assert result.dtype == np.float16
+    if out is not None:
+        assert result is out
+    np.testing.assert_array_equal(result[..., 0, :channels], 0)
+    np.testing.assert_allclose(result, expected, rtol=2e-3, atol=2e-4)
+    if output_mode == "out_img":
+        assert result.shape == img_orig.shape
