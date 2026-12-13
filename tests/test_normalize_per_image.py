@@ -227,3 +227,38 @@ def test_uint8_min_max_per_channel_edge_cases(shape: tuple[int, ...], storage: s
     np.testing.assert_array_equal(image, before)
     if backing is not None:
         np.testing.assert_array_equal(backing[..., 1::2], 137.0)
+
+
+def test_normalize_per_image_constant_float32_exact_zero() -> None:
+    image = np.full((128, 160, 3), 0.3, dtype=np.float32)
+
+    result = normalize_per_image(image, "image_per_channel")
+
+    np.testing.assert_array_equal(result, 0.0)
+
+
+@pytest.mark.parametrize("shape", [(4, 16, 20, 3), (16, 20, 9)])
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
+@pytest.mark.parametrize("out_mode", ["allocate", "out_separate", "out_alias", "strided_in"])
+def test_normalize_per_image_batch_and_many_channel_centered_parity(
+    shape: tuple[int, ...],
+    dtype: type[np.floating],
+    out_mode: str,
+) -> None:
+    rng = np.random.default_rng(321)
+    base = rng.uniform(0.0, 1.0, size=shape).astype(dtype)
+    image = base[..., ::2, :] if out_mode == "strided_in" else base
+    before = image.copy()
+    out = image if out_mode == "out_alias" else np.empty_like(image) if out_mode == "out_separate" else None
+
+    result = normalize_per_image(image, "image_per_channel", out=out)
+
+    axes = tuple(range(image.ndim - 1))
+    mean = before.astype(np.float64).mean(axis=axes, keepdims=True)
+    std = before.astype(np.float64).std(axis=axes, keepdims=True) + 1e-4
+    expected = np.clip((before.astype(np.float64) - mean) / std, -20.0, 20.0).astype(dtype)
+    if out is not None:
+        assert result is out
+    assert result.dtype == dtype
+    atol = 2e-3 if dtype is np.float16 else 1e-5
+    np.testing.assert_allclose(result, expected, rtol=atol, atol=atol)
