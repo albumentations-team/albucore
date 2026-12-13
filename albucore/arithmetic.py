@@ -1397,7 +1397,17 @@ def _multiply_add_numpy(
     v_b = _broadcast_channel_vector(value_prepared, n_dim, c)
 
     multiply_result = np.zeros_like(img_f) if _is_all_zero_param(f_b) else np.multiply(img_f, cast("Any", f_b))
-    multiply_result = multiply_result if _is_all_zero_param(v_b) else np.add(multiply_result, cast("Any", v_b))
+    if not _is_all_zero_param(v_b):
+        if multiply_result.dtype == np.float32 and (
+            not isinstance(v_b, np.ndarray)
+            or (
+                v_b.dtype == np.float32
+                and np.broadcast_shapes(multiply_result.shape, v_b.shape) == multiply_result.shape
+            )
+        ):
+            np.add(multiply_result, cast("Any", v_b), out=multiply_result)
+        else:
+            multiply_result = np.add(multiply_result, cast("Any", v_b))
     if multiply_result.dtype == np.float32:
         return cast("NDArray[np.float32]", multiply_result)
     with np.errstate(over="ignore"):

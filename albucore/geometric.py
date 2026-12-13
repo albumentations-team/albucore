@@ -476,7 +476,7 @@ def _warp_nearest(
 
 def _float16_nearest_integer_source(img: NDArray[np.float16]) -> np.ndarray | None:
     channels = img.shape[-1]
-    if channels == 9 and channels * 2 <= _MAX_OPENCV_CHANNELS:
+    if channels == 2 or (channels == 9 and channels * 2 <= _MAX_OPENCV_CHANNELS):
         return img.view(np.uint8).reshape(*img.shape[:2], channels * 2)
     if channels in (1, 3) and channels <= _MAX_OPENCV_CHANNELS:
         return img.view(np.uint16)
@@ -1037,6 +1037,21 @@ def _remap_chunked(
     )
 
 
+def _is_positive_zero_border_value(
+    border_value: float | tuple[float, ...] | np.ndarray | None,
+) -> bool:
+    if border_value is None:
+        return True
+    if isinstance(border_value, (int, float, np.integer, np.floating)) and not isinstance(border_value, bool):
+        return border_value == 0 and not bool(np.signbit(np.float64(border_value)))
+    values = np.asarray(border_value)
+    return (
+        values.size > 0
+        and bool(np.all(values == 0))
+        and not bool(np.any(np.signbit(values.astype(np.float64, copy=False))))
+    )
+
+
 def _remap_float16_nearest(
     img: NDArray[np.float16],
     map_x: np.ndarray,
@@ -1052,8 +1067,15 @@ def _remap_float16_nearest(
         or not map_y.flags.c_contiguous
         or interpolation != cv2.INTER_NEAREST
         or border_mode != cv2.BORDER_CONSTANT
-        or border_value is not None
-        or dst is not None
+        or not _is_positive_zero_border_value(border_value)
+    ):
+        return None
+    if dst is not None and (
+        not dst.flags.c_contiguous
+        or dst is img
+        or np.shares_memory(dst, img)
+        or dst.shape[:2] != map_x.shape[:2]
+        or dst.shape[-1] != img.shape[-1]
     ):
         return None
 
@@ -1061,7 +1083,10 @@ def _remap_float16_nearest(
     if source is None:
         return None
 
-    destination = np.empty((*map_x.shape[:2], source.shape[-1]), dtype=source.dtype)
+    if dst is not None:
+        destination = dst.view(source.dtype).reshape(*map_x.shape[:2], source.shape[-1])
+    else:
+        destination = np.empty((*map_x.shape[:2], source.shape[-1]), dtype=source.dtype)
     remap_map_x, _ = cv2.convertMaps(map_x, map_y, cv2.CV_16SC2, nninterpolation=True)
     result = cv2.remap(
         source,
@@ -1072,7 +1097,12 @@ def _remap_float16_nearest(
         borderValue=0,
         dst=destination,
     )
-    return cast("NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]", result.view(np.float16))
+    if dst is not None:
+        return dst
+    return cast(
+        "NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]",
+        result.view(np.float16).reshape(*map_x.shape[:2], img.shape[-1]),
+    )
 
 
 # For these borders OpenCV's 1-2 channel uint8 kernels round float nearest maps half up; 3+ channels round half to even.
