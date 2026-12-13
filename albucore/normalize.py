@@ -765,6 +765,24 @@ def _normalize_batch(
     return result
 
 
+def _is_shared_channel_control(control: float | np.ndarray, channels: int) -> bool:
+    return np.ndim(control) == 0 or (isinstance(control, np.ndarray) and control.shape in ((), (1,), (channels,)))
+
+
+def _use_normalize_batch(
+    img: torch.Tensor,
+    mean_value: float | np.ndarray,
+    denominator_value: float | np.ndarray,
+    layout: TensorLayout,
+) -> bool:
+    if img.dtype == torch.float16 or layout not in ("NCHW", "NCDHW") or img.numel() == 0:
+        return False
+    channels = img.shape[1]
+    return not (
+        _is_shared_channel_control(mean_value, channels) and _is_shared_channel_control(denominator_value, channels)
+    )
+
+
 def _normalize_uint8_tensor_storage(
     img: torch.Tensor,
     mean: float | np.ndarray,
@@ -790,6 +808,66 @@ def _normalize_uint8_tensor_storage(
     return out
 
 
+def _normalize_uint8_tensor_planar(
+    img: torch.Tensor,
+    mean: float | np.ndarray,
+    denominator: float | np.ndarray,
+    layout: TensorLayout,
+    *,
+    out: torch.Tensor | None,
+) -> torch.Tensor | None:
+    """Apply one (C, 256) float32 table across contiguous channel-first uint8 planes."""
+    if not (img.dtype == torch.uint8 and img.numel() and img.is_contiguous() and (out is None or out.is_contiguous())):
+        return None
+    channels = get_num_channels(img, layout=layout)
+    if np.ndim(mean) > 1 or (isinstance(mean, np.ndarray) and mean.shape not in ((), (1,), (channels,))):
+        return None
+    if np.ndim(denominator) > 1 or (
+        isinstance(denominator, np.ndarray) and denominator.shape not in ((), (1,), (channels,))
+    ):
+        return None
+    mean_arr = np.broadcast_to(np.asarray(convert_value(mean, channels), dtype=np.float32), (channels,))
+    denom_arr = np.broadcast_to(np.asarray(convert_value(denominator, channels), dtype=np.float32), (channels,))
+    domain = np.arange(256, dtype=np.float32)
+    tables = np.ascontiguousarray((domain[None, :] - mean_arr[:, None]) * denom_arr[:, None])
+    source = img.numpy()
+    destination = np.empty(img.shape, dtype=np.float32) if out is None else out.numpy()
+    width = source.shape[-1]
+    if layout in ("CHW", "CDHW"):
+        for channel in range(channels):
+            cv2.LUT(source[channel].reshape(-1, width), tables[channel], dst=destination[channel].reshape(-1, width))
+    else:
+        for batch_index in range(source.shape[0]):
+            src_item = source[batch_index]
+            dst_item = destination[batch_index]
+            for channel in range(channels):
+                cv2.LUT(
+                    src_item[channel].reshape(-1, width),
+                    tables[channel],
+                    dst=dst_item[channel].reshape(-1, width),
+                )
+    return torch.from_numpy(destination) if out is None else out
+
+
+def _normalize_uint8_tensor(
+    img: torch.Tensor,
+    mean: float | np.ndarray,
+    denominator: float | np.ndarray,
+    layout: TensorLayout,
+    *,
+    out: torch.Tensor | None,
+) -> torch.Tensor | None:
+    if img.dtype != torch.uint8:
+        return None
+    return _normalize_uint8_tensor_storage(img, mean, denominator, out=out) or _normalize_uint8_tensor_planar(
+        img,
+        mean,
+        denominator,
+        layout,
+        out=out,
+    )
+
+
 def _normalize_tensor(
     img: torch.Tensor,
     mean: ValueType | torch.Tensor,
@@ -808,15 +886,15 @@ def _normalize_tensor(
         direct_result = _normalize_float16_tensor_opencv(img, mean_value, denominator_value, layout, out=out)
         if direct_result is not None:
             return direct_result
-    storage_result = _normalize_uint8_tensor_storage(img, mean_value, denominator_value, out=out)
-    if storage_result is not None:
-        return storage_result
+    direct_uint8 = _normalize_uint8_tensor(img, mean_value, denominator_value, layout, out=out)
+    if direct_uint8 is not None:
+        return direct_uint8
     image = tensor_to_numpy_channel_last(img, layout)
     destination = None if out is None else image if out is img else tensor_to_numpy_channel_last(out, layout)
     kernel_out = destination
     if img.dtype == torch.uint8 and destination is not None and not destination.flags.c_contiguous:
         kernel_out = None
-    if img.dtype != torch.float16 and layout in ("NCHW", "NCDHW") and img.numel() != 0:
+    if _use_normalize_batch(img, mean_value, denominator_value, layout):
         result = _normalize_batch(image, mean_value, denominator_value, out=kernel_out)
     else:
         result = normalize(image, mean_value, denominator_value, out=kernel_out)
