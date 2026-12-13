@@ -1374,3 +1374,61 @@ def test_resize_uint8_high_channel_exact_half_strips(
         np.testing.assert_array_equal(actual, expected)
     else:
         np.testing.assert_allclose(actual, expected, atol=1, rtol=0)
+
+
+@pytest.mark.parametrize("channels", [1, 3, 9])
+@pytest.mark.parametrize("dst_mode", ["contiguous", "strided", "alias"])
+@pytest.mark.parametrize("op", ["warp_affine", "warp_perspective", "remap"])
+def test_float16_warp_and_remap_cast_directly_into_dst(
+    channels: int,
+    dst_mode: str,
+    op: str,
+) -> None:
+    from albucore.geometric import remap, warp_affine, warp_perspective
+
+    rng = np.random.default_rng(349)
+    h, w = 24, 32
+    img = rng.uniform(-10.0, 10.0, (h, w, channels)).astype(np.float16)
+    img[0, 0, 0] = np.float16(60000.0)
+
+    if dst_mode == "strided":
+        backing = np.empty((h, w * 2, channels), dtype=np.float16)
+        dst = backing[:, ::2, :]
+    elif dst_mode == "alias":
+        dst = img.copy()
+        img = dst
+    else:
+        dst = np.empty((h, w, channels), dtype=np.float16)
+
+    if op == "warp_affine":
+        m = np.array([[1.0, 0.0, 0.4], [0.0, 1.0, 0.7]], dtype=np.float32)
+        expected = warp_affine(img.astype(np.float32), m, (w, h), flags=cv2.INTER_LINEAR, border_value=1.5).astype(
+            np.float16,
+        )
+        result = warp_affine(img, m, (w, h), flags=cv2.INTER_LINEAR, border_value=1.5, dst=dst)
+    elif op == "warp_perspective":
+        m = np.array([[1.0, 0.0, 0.4], [0.0, 1.0, 0.7], [0.0, 0.0, 1.0]], dtype=np.float32)
+        expected = warp_perspective(
+            img.astype(np.float32),
+            m,
+            (w, h),
+            flags=cv2.INTER_LINEAR,
+            border_value=1.5,
+        ).astype(np.float16)
+        result = warp_perspective(img, m, (w, h), flags=cv2.INTER_LINEAR, border_value=1.5, dst=dst)
+    else:
+        grid_y, grid_x = np.meshgrid(np.arange(h, dtype=np.float32), np.arange(w, dtype=np.float32), indexing="ij")
+        map_x = grid_x + np.float32(0.4)
+        map_y = grid_y + np.float32(0.7)
+        expected = remap(
+            img.astype(np.float32),
+            map_x,
+            map_y,
+            interpolation=cv2.INTER_LINEAR,
+            border_value=1.5,
+        ).astype(np.float16)
+        result = remap(img, map_x, map_y, interpolation=cv2.INTER_LINEAR, border_value=1.5, dst=dst)
+
+    assert result is dst
+    assert result.dtype == np.float16
+    np.testing.assert_array_equal(result, expected)
