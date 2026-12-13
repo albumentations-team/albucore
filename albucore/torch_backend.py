@@ -301,10 +301,12 @@ def normalize_float16_torch(
         rows = torch.from_numpy(img).reshape(-1, width * channels)
         result = np.empty_like(img) if out is None else out
         direct = result.flags.c_contiguous and all(stride >= 0 for stride in result.strides)
-        destination = torch.from_numpy(result).reshape(rows.shape) if direct else torch.empty_like(rows)
-        torch.addcmul(-mean_row * denominator_row, rows, denominator_row, out=destination)
-        if not direct:
-            np.copyto(result, destination.numpy().reshape(img.shape))
+        diff = torch.sub(rows, mean_row)
+        diff.mul_(denominator_row)
+        if direct:
+            torch.from_numpy(result).reshape(rows.shape).copy_(diff)
+        else:
+            np.copyto(result, diff.to(torch.float16).numpy().reshape(img.shape))
         return result
     # Type promotion narrows 0-D float32 controls to float16 next to a half image, losing or overflowing the bias.
     if not isinstance(mean, np.ndarray):
