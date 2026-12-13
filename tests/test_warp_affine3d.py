@@ -491,6 +491,7 @@ def test_warp_affine3d_xy_nearest_changed_depth_keeps_true_3d_sampling(
     ],
 )
 def test_warp_affine3d_xy_uint8_nearest_direct_cast_and_restoration(
+    monkeypatch: pytest.MonkeyPatch,
     container: str,
     batched: bool,
     interpolation: int,
@@ -498,12 +499,22 @@ def test_warp_affine3d_xy_uint8_nearest_direct_cast_and_restoration(
     border_value: float | None,
 ) -> None:
     rng = np.random.default_rng(3290)
-    shape = (2, 4, 8, 10, 3) if batched else (4, 8, 10, 3)
+    shape = (2, 4, 48, 48, 3) if batched else (4, 48, 48, 3)
     volume_np = rng.integers(0, 256, size=shape, dtype=np.uint8)
     # Pure XY translation with half-voxel ties and out-of-bounds edges.
     matrix = _translation(x=1.5, y=-2.5)
-    size = (4, 8, 10)
-    grid = _affine_grid(_inverse_matrix(_normalize_matrix(matrix)), (4, 8, 10), 3, size)
+    size = (4, 48, 48)
+    grid = _affine_grid(_inverse_matrix(_normalize_matrix(matrix)), (4, 48, 48), 3, size)
+
+    original_sample_xy = affine3d._sample_xy_torch_cpu  # noqa: SLF001
+    xy_calls = 0
+
+    def spy_sample_xy(*args: object, **kwargs: object) -> torch.Tensor:
+        nonlocal xy_calls
+        xy_calls += 1
+        return original_sample_xy(*args, **kwargs)
+
+    monkeypatch.setattr(affine3d, "_sample_xy_torch_cpu", spy_sample_xy)
 
     fill = 0.0 if border_value is None else border_value
     working = torch.from_numpy(volume_np.copy())
@@ -557,3 +568,4 @@ def test_warp_affine3d_xy_uint8_nearest_direct_cast_and_restoration(
         assert result_t.dtype == torch.uint8
         atol = 0 if interpolation == cv2.INTER_NEAREST else 1
         torch.testing.assert_close(result_t, expected_t, rtol=0, atol=atol)
+    assert xy_calls == 1
