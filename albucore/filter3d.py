@@ -110,6 +110,7 @@ def _separable_filter3d_torch_cpu(
     """Run the measured three-pass CPU Torch filter for one prevalidated ``CDHW`` volume."""
     working = volume if volume.dtype == torch.float32 else volume.to(torch.float32)
     result = working.unsqueeze(0)
+    del working
     with torch.no_grad():
         for axis, kernel in zip(_AXES, kernels, strict=True):
             if not _is_identity_kernel(kernel):
@@ -204,11 +205,19 @@ def gaussian_blur3d(
     """
     sigmas = _three_axis_values(sigma)
     kernel_sizes = _three_axis_kernel_sizes(kernel_size)
-    kernels = (
-        _gaussian_kernel_1d(sigmas[0], kernel_sizes[0]),
-        _gaussian_kernel_1d(sigmas[1], kernel_sizes[1]),
-        _gaussian_kernel_1d(sigmas[2], kernel_sizes[2]),
+    kernel_d = _gaussian_kernel_1d(sigmas[0], kernel_sizes[0])
+    kernel_h = (
+        kernel_d
+        if sigmas[1] == sigmas[0] and kernel_sizes[1] == kernel_sizes[0]
+        else _gaussian_kernel_1d(sigmas[1], kernel_sizes[1])
     )
+    if sigmas[2] == sigmas[0] and kernel_sizes[2] == kernel_sizes[0]:
+        kernel_w = kernel_d
+    elif sigmas[2] == sigmas[1] and kernel_sizes[2] == kernel_sizes[1]:
+        kernel_w = kernel_h
+    else:
+        kernel_w = _gaussian_kernel_1d(sigmas[2], kernel_sizes[2])
+    kernels = (kernel_d, kernel_h, kernel_w)
     if _LINUX_X86_64 and all(kernel.size > 1 for kernel in kernels):
         if (
             isinstance(volume, np.ndarray)

@@ -142,8 +142,9 @@ def _sample_xy_torch_cpu(
     with torch.no_grad():
         if has_fill:
             fill = torch.from_numpy(border_values).reshape(1, -1, 1, 1)
+            source = working.sub_(fill) if planes.dtype != torch.float32 else working - fill
             result = torch_f.grid_sample(
-                working - fill,
+                source,
                 grid,
                 mode=_INTERPOLATIONS[interpolation],
                 padding_mode=_BORDERS[border_mode],

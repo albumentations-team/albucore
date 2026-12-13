@@ -236,3 +236,21 @@ def test_gaussian_blur3d_linux_opencv_xy_route_preserves_nonfinite_spread(
     np.testing.assert_array_equal(np.isneginf(result_array), np.isneginf(expected_array))
     finite = np.isfinite(expected_array)
     np.testing.assert_allclose(result_array[finite], expected_array[finite], rtol=3e-5, atol=3e-5)
+
+
+def test_gaussian_blur3d_reuses_kernel_for_equal_axes(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    original = filter3d_mod._gaussian_kernel_1d  # noqa: SLF001
+
+    def spy_kernel(sigma: float, kernel_size: int) -> np.ndarray:
+        nonlocal calls
+        calls += 1
+        return original(sigma, kernel_size)
+
+    monkeypatch.setattr(filter3d_mod, "_gaussian_kernel_1d", spy_kernel)
+    volume = np.arange(5 * 7 * 9 * 3, dtype=np.uint8).reshape(5, 7, 9, 3)
+
+    result = gaussian_blur3d(volume, sigma=1.0, kernel_size=5)
+
+    assert calls == 1
+    assert result.shape == volume.shape

@@ -33,7 +33,7 @@ def _normalize_border_value(
 
 def _restore_uint8(result: torch.Tensor) -> torch.Tensor:
     """Saturate and round one freshly allocated float32 sampling result exactly once."""
-    return torch.clamp(result, 0.0, 255.0).add_(0.5).to(torch.uint8)
+    return result.clamp_(0.0, 255.0).add_(0.5).to(torch.uint8)
 
 
 def _sample3d_torch_cpu_batch(
@@ -77,8 +77,9 @@ def _sample3d_torch_cpu_batch_native(
     with torch.no_grad():
         if has_fill:
             fill = torch.from_numpy(border_values).reshape(1, volumes.shape[1], 1, 1, 1)
+            source = working_volume.sub_(fill) if volumes.dtype != torch.float32 else working_volume - fill
             result = torch_f.grid_sample(
-                working_volume - fill,
+                source,
                 grid,
                 mode=mode,
                 padding_mode=padding_mode,
