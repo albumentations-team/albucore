@@ -288,3 +288,44 @@ def test_private_acceptance_scan_prunes_excluded_dirs(tmp_path, monkeypatch) -> 
 
     assert errors == ["private CLA acceptance material must not be committed: notes/signature.txt"]
     assert not any(".venv" in root or "build" in root for root in visited_roots)
+
+
+def test_collect_artifact_errors_bounds_memory_and_detects_corruption(tmp_path) -> None:
+    import tracemalloc
+    import zipfile
+    import zlib
+
+    import pytest
+
+    expected_license = (REPO_ROOT / "LICENSE").read_bytes()
+    payload = b"A" * (8 * 1024 * 1024)
+
+    wheel = tmp_path / "albucore-0.2.4-py3-none-any.whl"
+    _write_wheel(wheel, extra_files={"albucore/data.bin": payload})
+
+    tracemalloc.start()
+    errors_whl = collect_artifact_errors(wheel, expected_license)
+    _, peak_whl = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert errors_whl == []
+    assert peak_whl < 2 * 1024 * 1024
+
+    sdist = tmp_path / "albucore-0.2.4.tar.gz"
+    _write_sdist(sdist, extra_files={"albucore/data.bin": payload})
+
+    tracemalloc.start()
+    errors_sdist = collect_artifact_errors(sdist, expected_license)
+    _, peak_sdist = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert errors_sdist == []
+    assert peak_sdist < 2 * 1024 * 1024
+
+    corrupt_wheel = tmp_path / "corrupt-0.2.4-py3-none-any.whl"
+    _write_wheel(corrupt_wheel, extra_files={"albucore/data.bin": b"hello world" * 100})
+    raw = bytearray(corrupt_wheel.read_bytes())
+    raw[len(raw) // 2] ^= 0xFF
+    corrupt_wheel.write_bytes(bytes(raw))
+    with pytest.raises((zipfile.BadZipFile, zlib.error)):
+        collect_artifact_errors(corrupt_wheel, expected_license)
