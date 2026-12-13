@@ -260,3 +260,31 @@ def test_sdist_rejects_nested_distribution_artifact(tmp_path) -> None:
         f"{sdist.name}: nested distribution artifact leaked into sdist as "
         "albucore-0.2.4/unexpected/albucore-0.2.3-py3-none-any.whl",
     ]
+
+
+def test_private_acceptance_scan_prunes_excluded_dirs(tmp_path, monkeypatch) -> None:
+    import os
+
+    from tools.verify_legal_integrity import _check_private_acceptance_records
+
+    (tmp_path / ".venv" / "lib").mkdir(parents=True)
+    (tmp_path / ".venv" / "lib" / "signature.txt").write_text("ignored")
+    (tmp_path / "build" / "temp").mkdir(parents=True)
+    (tmp_path / "build" / "temp" / "signed_cla.txt").write_text("ignored")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "signature.txt").write_text("caught")
+
+    visited_roots: list[str] = []
+    real_walk = os.walk
+
+    def spy_walk(top, *args, **kwargs):
+        for root, dirnames, filenames in real_walk(top, *args, **kwargs):
+            visited_roots.append(root)
+            yield root, dirnames, filenames
+
+    monkeypatch.setattr(os, "walk", spy_walk)
+
+    errors = _check_private_acceptance_records(tmp_path)
+
+    assert errors == ["private CLA acceptance material must not be committed: notes/signature.txt"]
+    assert not any(".venv" in root or "build" in root for root in visited_roots)
