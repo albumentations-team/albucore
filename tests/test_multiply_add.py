@@ -412,3 +412,26 @@ def test_multiply_add_float16_torch_negative_stride_out() -> None:
         dtype=np.float16,
     )
     np.testing.assert_array_equal(result, expected)
+
+
+def test_multiply_add_uint8_shared_domain_all_levels() -> None:
+    from albucore.arithmetic import _UINT8_DOMAIN_FLOAT32, _UINT8_DOMAIN_FLOAT32_COL
+
+    assert not _UINT8_DOMAIN_FLOAT32.flags.writeable
+    assert not _UINT8_DOMAIN_FLOAT32_COL.flags.writeable
+    domain_before = _UINT8_DOMAIN_FLOAT32.copy()
+
+    levels = np.arange(256, dtype=np.uint8).reshape(16, 16, 1)
+    img = np.repeat(levels, 3, axis=2)
+
+    scalar_out = multiply_add(img, 1.25, 4.7)
+    expected_scalar = np.clip(img.astype(np.float32) * 1.25 + 4.7, 0, 255).astype(np.uint8)
+    np.testing.assert_array_equal(scalar_out, expected_scalar)
+
+    factor_vec = np.array([0.5, 1.25, 2.0], dtype=np.float32)
+    value_vec = np.array([-10.2, 4.7, 30.9], dtype=np.float32)
+    vector_out = multiply_add(img, factor_vec, value_vec)
+    expected_vector = np.clip(img.astype(np.float32) * factor_vec + value_vec, 0, 255).astype(np.uint8)
+    np.testing.assert_array_equal(vector_out, expected_vector)
+
+    np.testing.assert_array_equal(_UINT8_DOMAIN_FLOAT32, domain_before)
