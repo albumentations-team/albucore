@@ -1639,7 +1639,10 @@ def _resize3d_numpy_linear_axis(volume: np.ndarray, axis: int, output_size: int)
     right_weight = (source_coordinates - source_floor.astype(np.float32)).reshape(weight_shape)
     left_values = np.take(volume, left, axis=axis)
     right_values = np.take(volume, right, axis=axis)
-    return cast("np.ndarray", left_values * (np.float32(1.0) - right_weight) + right_values * right_weight)
+    np.multiply(left_values, np.float32(1.0) - right_weight, out=left_values)
+    np.multiply(right_values, right_weight, out=right_values)
+    np.add(left_values, right_values, out=left_values)
+    return cast("np.ndarray", left_values)
 
 
 def _resize3d_numpy_linear_three_pass(volume: np.ndarray, size: tuple[int, int, int]) -> np.ndarray:

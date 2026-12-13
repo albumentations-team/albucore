@@ -264,3 +264,28 @@ def test_float32_depth_one_without_hw_change_keeps_its_route(monkeypatch: pytest
     resize3d(_volume((3, 10, 12, 3), np.float32), (1, 10, 12))
 
     assert not calls
+
+
+@pytest.mark.parametrize(
+    ("in_shape", "out_size"),
+    [
+        ((8, 12, 16, 1), (12, 12, 16)),
+        ((8, 12, 16, 3), (12, 12, 16)),
+        ((8, 12, 16, 3), (4, 12, 16)),
+        ((1, 12, 16, 3), (4, 12, 16)),
+        ((4, 12, 16, 3), (1, 12, 16)),
+        ((8, 12, 16, 3), (10, 14, 18)),
+    ],
+)
+def test_resize3d_linear_axis_reuses_gathered_arrays_matches_reference(
+    in_shape: tuple[int, int, int, int],
+    out_size: tuple[int, int, int],
+) -> None:
+    volume = _volume(in_shape, np.float32)
+    original = volume.copy()
+    result = resize3d(volume, out_size, interpolation=cv2.INTER_LINEAR)
+
+    np.testing.assert_array_equal(volume, original)
+    tensor = torch.from_numpy(volume).permute(3, 0, 1, 2).unsqueeze(0)
+    expected = torch_f.interpolate(tensor, size=out_size, mode="trilinear", align_corners=False)
+    np.testing.assert_allclose(result, expected.squeeze(0).permute(1, 2, 3, 0).numpy(), rtol=1e-5, atol=1e-5)
