@@ -62,9 +62,12 @@ def _half_parameter(
         return None
     if value.ndim == 1 and value.size == array.shape[-1] == 1:
         return _single_channel_half_parameter(value)
-    if value.dtype != np.float16 and not np.array_equal(value, value.astype(np.float16).astype(value.dtype)):
-        return None
-    parameter = value.astype(np.float16, copy=False)
+    if value.dtype != np.float16:
+        parameter = value.astype(np.float16)
+        if not np.array_equal(value, parameter.astype(value.dtype)):
+            return None
+    else:
+        parameter = value
     if not parameter.flags.c_contiguous:
         parameter = np.ascontiguousarray(parameter)
     if parameter.ndim == 1 and parameter.size == array.shape[-1]:
@@ -196,8 +199,14 @@ def multiply_add_float16_torch(
     if out is not None and all(stride >= 0 for stride in out.strides):
         torch.add(product, bias_tensor, out=torch.from_numpy(out))
         return out
-    result_tensor = product + bias_tensor
-    del product
+    if (
+        not isinstance(bias_tensor, torch.Tensor)
+        or torch.broadcast_shapes(product.shape, bias_tensor.shape) == product.shape
+    ):
+        result_tensor = product.add_(bias_tensor)
+    else:
+        result_tensor = product + bias_tensor
+        del product
     result = result_tensor.numpy()
     if out is not None:
         np.copyto(out, result)

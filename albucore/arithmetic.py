@@ -1572,7 +1572,11 @@ def _multiply_add_tensor(
         half_value = _torch_half_control(value, img, layout)
         if half_factor is not None and half_value is not None:
             product = torch.mul(img, half_factor)
-            return torch.add(product, half_value) if out is None else torch.add(product, half_value, out=out)
+            can_add_inplace = out is None and (
+                not isinstance(half_value, torch.Tensor)
+                or torch.broadcast_shapes(product.shape, half_value.shape) == product.shape
+            )
+            return product.add_(half_value) if can_add_inplace else torch.add(product, half_value, out=out)
     factor_value = tensor_operand_to_numpy(factor, layout)
     bias_value = tensor_operand_to_numpy(value, layout)
     if img.dtype == torch.uint8 and np.ndim(factor_value) == 0 and np.ndim(bias_value) == 0:
