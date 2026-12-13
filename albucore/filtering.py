@@ -16,6 +16,7 @@ from albucore.utils import (
     _LINUX_X86_64,
     _MACOS_ARM64,
     _MAX_OPENCV_CHANNELS,
+    _clip_owned_float32_to_float16,
     clip,
     maybe_process_in_chunks,
 )
@@ -279,7 +280,6 @@ def convolve(img: ImageArrayT, kernel: NDArray[Any], border_mode: int = cv2.BORD
     """
     if kernel.ndim == 2 and img.shape[-1] > _MAX_OPENCV_CHANNELS:
         return cast("ImageArrayT", maybe_process_in_chunks(convolve, kernel=kernel, border_mode=border_mode)(img))
-    input_dtype = img.dtype
     is_half = img.dtype.type is np.float16
     reuse_working = is_half or kernel.ndim == 3 or not img.flags.c_contiguous
     working = _opencv_working_image(img, copy=reuse_working)
@@ -298,7 +298,7 @@ def convolve(img: ImageArrayT, kernel: NDArray[Any], border_mode: int = cv2.BORD
                 borderType=border_mode,
             )
     if is_half:
-        return cast("ImageArrayT", clip(result, dtype=cast("np.dtype[np.float16]", input_dtype)))
+        return cast("ImageArrayT", _clip_owned_float32_to_float16(cast("NDArray[np.float32]", result)))
     return cast("ImageArrayT", clip(result, out=result))
 
 
@@ -314,8 +314,7 @@ def linear_transformation_rgb(img: ImageArrayT, transformation_matrix: NDArray[A
 
     RGB images use HWC or NHWC with one shared matrix.
     """
-    input_dtype = img.dtype
-    is_half = input_dtype.type is np.float16
+    is_half = img.dtype.type is np.float16
     working = _opencv_working_image(img, copy=False)
     if working.ndim == 3:
         result = cast(
@@ -334,7 +333,7 @@ def linear_transformation_rgb(img: ImageArrayT, transformation_matrix: NDArray[A
             transformed.reshape(original_shape),
         )
     if is_half:
-        return cast("ImageArrayT", clip(result, dtype=cast("np.dtype[np.float16]", input_dtype)))
+        return cast("ImageArrayT", _clip_owned_float32_to_float16(cast("NDArray[np.float32]", result)))
     return cast("ImageArrayT", clip(result, out=result))
 
 
