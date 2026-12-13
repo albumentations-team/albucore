@@ -147,8 +147,12 @@ def main() -> int:
     args = parser.parse_args()
 
     files = changed_files(args.repo, args.base_revision, args.head_revision)
-    version_only = is_version_only_change(args.repo, args.base_revision, args.head_revision, files)
-    documentation_only = is_documentation_only_change(args.repo, args.base_revision, args.head_revision, files)
+    if files is None:
+        version_only = False
+        documentation_only = False
+    else:
+        version_only = is_version_only_change(args.repo, args.base_revision, args.head_revision, files)
+        documentation_only = is_documentation_only_change(args.repo, args.base_revision, args.head_revision, files)
     documentation_contracts_changed = bool(
         documentation_only and files is not None and files & CI_MATRIX_DOCUMENTATION_FILES,
     )

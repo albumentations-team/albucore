@@ -196,3 +196,33 @@ def test_code_to_documentation_rename_runs_tests(tmp_path: Path) -> None:
         "run_package_metadata_checks": "false",
         "run_docs_contract_checks": "false",
     }
+
+
+def test_missing_base_calls_git_once_and_runs_tests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+
+    import tools.classify_ci_changes as classify_ci_changes
+
+    calls = 0
+
+    def fail_git_output(*args: object, **kwargs: object) -> str:
+        nonlocal calls
+        calls += 1
+        raise subprocess.CalledProcessError(128, ["git", "diff"])
+
+    monkeypatch.setattr(classify_ci_changes, "_git_output", fail_git_output)
+    monkeypatch.setattr(sys, "argv", ["classify_ci_changes.py", "missing_base", "HEAD", "--repo", str(tmp_path)])
+
+    assert classify_ci_changes.main() == 0
+    assert calls == 1
+    captured = dict(line.split("=", 1) for line in capsys.readouterr().out.strip().splitlines())
+    assert captured == {
+        "run_tests": "true",
+        "docs_only": "false",
+        "run_package_metadata_checks": "false",
+        "run_docs_contract_checks": "false",
+    }
