@@ -179,6 +179,7 @@ def _torch_float16_row_vector(
         or not img.flags.c_contiguous
         or not img.flags.writeable
         or not _torch_can_wrap(img)
+        or any(s < 0 for s in img.strides)
         or img.ndim < 3
         or img.size < _TORCH_FLOAT16_ROW_VECTOR_MIN_ELEMENTS
         or not isinstance(value, np.ndarray)
@@ -188,7 +189,12 @@ def _torch_float16_row_vector(
         or not np.all(np.isfinite(value))
     ):
         return None
-    if out is not None and (not out.flags.c_contiguous or not out.flags.writeable or not _torch_can_wrap(out)):
+    if out is not None and (
+        not out.flags.c_contiguous
+        or not out.flags.writeable
+        or not _torch_can_wrap(out)
+        or any(s < 0 for s in out.strides)
+    ):
         return None
     with np.errstate(over="ignore", invalid="ignore"):
         controls = value.astype(np.float16, copy=False)

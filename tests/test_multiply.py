@@ -384,3 +384,14 @@ def test_multiply_float16_c9_row_vector(
         np.testing.assert_allclose(result, expected, rtol=1e-3, atol=1e-5)
     else:
         np.testing.assert_array_equal(result, expected)
+
+
+def test_multiply_float16_c9_reversed_singleton_axis() -> None:
+    rng = np.random.default_rng(3630)
+    img = rng.uniform(-1.0, 1.0, (1, 128, 160, 9)).astype(np.float16)[::-1]
+    out = np.empty((1, 128, 160, 9), dtype=np.float16)[::-1]
+    vec = np.linspace(0.875, 1.125, 9, dtype=np.float32)
+    expected = np.multiply(img, vec.astype(np.float16))
+    result = multiply(img, vec, out=out)
+    assert result is out
+    np.testing.assert_allclose(result, expected, rtol=1e-3, atol=1e-5)
