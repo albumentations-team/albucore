@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 import tarfile
 import tomllib
@@ -227,16 +228,16 @@ def _is_private_acceptance_path(path: PurePosixPath) -> bool:
 
 def _check_private_acceptance_records(repo_root: Path) -> list[str]:
     errors: list[str] = []
-    for path in repo_root.rglob("*"):
-        if not path.is_file():
-            continue
-        relative_path = path.relative_to(repo_root)
-        normalized_parts = {_normalized_path_part(part) for part in relative_path.parts[:-1]}
-        if normalized_parts & SOURCE_SCAN_EXCLUDED_DIRECTORIES:
-            continue
-        relative_posix_path = PurePosixPath(relative_path.as_posix())
-        if _is_private_acceptance_path(relative_posix_path):
-            errors.append(f"private CLA acceptance material must not be committed: {relative_posix_path}")
+    for root, dirnames, filenames in os.walk(repo_root, topdown=True, followlinks=False):
+        dirnames[:] = [name for name in dirnames if _normalized_path_part(name) not in SOURCE_SCAN_EXCLUDED_DIRECTORIES]
+        root_path = Path(root)
+        for filename in filenames:
+            file_path = root_path / filename
+            if not file_path.is_file():
+                continue
+            relative_posix_path = PurePosixPath(file_path.relative_to(repo_root).as_posix())
+            if _is_private_acceptance_path(relative_posix_path):
+                errors.append(f"private CLA acceptance material must not be committed: {relative_posix_path}")
     return errors
 
 
