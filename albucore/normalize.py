@@ -56,6 +56,13 @@ def _channel_stats(img: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.flo
     return np.asarray(center, dtype=np.float64), np.asarray(std, dtype=np.float64)
 
 
+def _clip_centered_result(result: NDArray[np.float32]) -> NDArray[np.float32]:
+    if result.flags.writeable and all(stride >= 0 for stride in result.strides):
+        torch.from_numpy(result).clamp_(-20.0, 20.0)
+        return result
+    return np.clip(result, -20, 20, out=result)
+
+
 def _center_scale_numpy(
     img: NDArray[np.float32],
     center: float | np.float32 | np.ndarray,
@@ -64,9 +71,25 @@ def _center_scale_numpy(
     out: NDArray[np.float32] | None,
 ) -> NDArray[np.float32]:
     result = np.empty_like(img) if out is None else out
+    channels = img.shape[-1]
+    if (
+        img.flags.c_contiguous
+        and result.flags.c_contiguous
+        and channels > 1
+        and isinstance(center, np.ndarray)
+        and isinstance(divisor, np.ndarray)
+        and center.shape == (channels,)
+        and divisor.shape == (channels,)
+    ):
+        width = img.shape[-2]
+        rows = img.reshape(-1, width * channels)
+        destination = result.reshape(rows.shape)
+        np.subtract(rows, np.tile(center, width), out=destination)
+        np.divide(destination, np.tile(divisor, width), out=destination)
+        return _clip_centered_result(result)
     np.subtract(img, center, out=result)
     np.divide(result, divisor, out=result)
-    return np.clip(result, -20, 20, out=result)
+    return _clip_centered_result(result)
 
 
 def _center_scale_cv(
@@ -76,8 +99,9 @@ def _center_scale_cv(
     *,
     out: NDArray[np.float32] | None,
 ) -> NDArray[np.float32]:
+    can_flatten_batch = img.ndim > 3 and img.flags.c_contiguous and (out is None or out.flags.c_contiguous)
     # OpenCV reads a one-element array as a scalar and would leave the destination unchanged.
-    if img.ndim > 3 or img.shape[-1] > MAX_OPENCV_WORKING_CHANNELS or img.size == 1:
+    if (img.ndim > 3 and not can_flatten_batch) or img.shape[-1] > MAX_OPENCV_WORKING_CHANNELS or img.size == 1:
         return _center_scale_numpy(
             img,
             np.asarray(center, dtype=np.float32),
@@ -88,12 +112,14 @@ def _center_scale_cv(
         np.copyto(out, _center_scale_cv(img, center, divisor, out=None))
         return out
     result = np.empty(img.shape, dtype=np.float32) if out is None else out
-    target = result if out is None else result.reshape(-1).reshape(img.shape)
+    flat_shape = (-1, img.shape[-2], img.shape[-1])
+    source = img if img.ndim == 3 else img.reshape(flat_shape)
+    target = result if (out is None and img.ndim == 3) else result.reshape(-1).reshape(flat_shape)
     center_cv: Any = center if np.isscalar(center) else np.asarray(center, dtype=np.float32)
     divisor_cv: Any = divisor if np.isscalar(divisor) else np.asarray(divisor, dtype=np.float32)
-    cv2.subtract(img, center_cv, dst=target, dtype=cv2.CV_32F)
+    cv2.subtract(source, center_cv, dst=target, dtype=cv2.CV_32F)
     cv2.divide(target, divisor_cv, dst=target, dtype=cv2.CV_32F)
-    return np.clip(result, -20, 20, out=result)
+    return _clip_centered_result(result)
 
 
 def _min_max_per_channel(img: NDArray[np.float32]) -> tuple[np.ndarray, np.ndarray]:
