@@ -1333,3 +1333,44 @@ def test_resize_float16_nearest_scale_factor_matches_float32_and_preserves_bits(
     assert actual.dtype == np.float16
     assert actual.shape == expected.shape
     np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
+
+
+@pytest.mark.parametrize(
+    ("shape", "use_scale_factors", "crop"),
+    [
+        ((64, 80, 129), False, False),
+        ((46, 80, 129), False, False),
+        ((46, 80, 129), True, False),
+        ((46, 80, 129), False, True),
+        ((47, 81, 129), False, False),
+        ((46, 80, 128), False, False),
+    ],
+)
+def test_resize_uint8_high_channel_exact_half_strips(
+    shape: tuple[int, int, int],
+    use_scale_factors: bool,
+    crop: bool,
+) -> None:
+    rng = np.random.default_rng(367)
+    if crop:
+        backing = rng.integers(0, 256, (shape[0] + 10, shape[1] + 14, shape[2]), dtype=np.uint8)
+        image = backing[4 : 4 + shape[0], 6 : 6 + shape[1]]
+    else:
+        image = rng.integers(0, 256, shape, dtype=np.uint8)
+
+    h, w, c = shape
+    dsize = (0, 0) if use_scale_factors else (w // 2, h // 2)
+    fx = 0.5 if use_scale_factors else 0.0
+    fy = 0.5 if use_scale_factors else 0.0
+
+    actual = resize(image, dsize, fx=fx, fy=fy, interpolation=cv2.INTER_LINEAR)
+    expected = np.dstack(
+        [cv2.resize(image[..., ch], dsize, fx=fx, fy=fy, interpolation=cv2.INTER_LINEAR) for ch in range(c)],
+    )
+
+    assert actual.dtype == np.uint8
+    assert actual.shape == expected.shape
+    if c > 128:
+        np.testing.assert_array_equal(actual, expected)
+    else:
+        np.testing.assert_allclose(actual, expected, atol=1, rtol=0)

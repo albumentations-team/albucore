@@ -1398,6 +1398,32 @@ def _resize_tensor_float16(
     return None
 
 
+_UINT8_LINEAR_HALF_STRIP_ROWS = 32
+
+
+def _resize_uint8_linear_half_strips(
+    img: NDArray[np.uint8],
+    dsize: tuple[int, int],
+) -> NDArray[np.uint8] | None:
+    """Pack high-channel uint8 planes in 32-row strips for exact 2x linear downsampling."""
+    if img.ndim != 3:
+        return None
+    height, width, channels = img.shape
+    if height <= 0 or width <= 0 or height % 2 != 0 or width % 2 != 0:
+        return None
+    out_width, out_height = width // 2, height // 2
+    if dsize != (out_width, out_height):
+        return None
+    output = np.empty((out_height, out_width, channels), dtype=np.uint8)
+    for y in range(0, height, _UINT8_LINEAR_HALF_STRIP_ROWS):
+        y_end = min(y + _UINT8_LINEAR_HALF_STRIP_ROWS, height)
+        rows = y_end - y
+        packed = np.ascontiguousarray(img[y:y_end].transpose(2, 0, 1)).reshape(channels * rows, width)
+        resized = cv2.resize(packed, (out_width, channels * (rows // 2)), interpolation=cv2.INTER_LINEAR)
+        output[y // 2 : y_end // 2] = resized.reshape(channels, rows // 2, out_width).transpose(1, 2, 0)
+    return output
+
+
 @overload
 def resize(
     img: ArrayT,
@@ -1463,10 +1489,14 @@ def resize(
 
     if img.shape[-1] > _MAX_OPENCV_CHANNELS:
         if img.dtype == np.uint8 and interpolation == cv2.INTER_LINEAR:
+            resolved_dsize = _resolve_resize_dsize(img.shape, dsize, fx, fy)
+            strip_result = _resize_uint8_linear_half_strips(cast("NDArray[np.uint8]", img), resolved_dsize)
+            if strip_result is not None:
+                return strip_result
             # OpenCV's multi-channel uint8 linear kernels round differently from the single-channel one.
             return np.dstack(
                 [
-                    cv2.resize(img[..., channel], dsize, fx=fx, fy=fy, interpolation=interpolation)
+                    cv2.resize(img[..., channel], resolved_dsize, interpolation=interpolation)
                     for channel in range(img.shape[-1])
                 ],
             )
