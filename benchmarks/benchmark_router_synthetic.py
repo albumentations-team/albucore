@@ -291,6 +291,14 @@ def _channel_vector(img: np.ndarray) -> np.ndarray:
     return np.linspace(0.875, 1.125, num=c, dtype=np.float32)
 
 
+def _synthetic_3d_sampling_grid(depth: int, height: int, width: int) -> np.ndarray:
+    sampling_grid = np.empty((depth, height, width, 3), dtype=np.float32)
+    sampling_grid[..., 0] = ((np.arange(width, dtype=np.float32) * 2 + 1) / width - 1)[None, None, :]
+    sampling_grid[..., 1] = ((np.arange(height, dtype=np.float32) * 2 + 1) / height - 1)[None, :, None]
+    sampling_grid[..., 2] = ((np.arange(depth, dtype=np.float32) * 2 + 1) / depth - 1)[:, None, None]
+    return sampling_grid
+
+
 def _registry_geometric() -> list[tuple[str, Callable[[Any, np.ndarray], Callable[[], object]]]]:
     def cmb(alb: Any, img: np.ndarray) -> Callable[[], object]:
         def thunk() -> None:
@@ -370,13 +378,7 @@ def _registry_geometric() -> list[tuple[str, Callable[[Any, np.ndarray], Callabl
     def rmp3(alb: Any, img: np.ndarray) -> Callable[[], object]:
         volume = np.repeat(img[np.newaxis, ...], 5, axis=0)
         depth, height, width, _ = volume.shape
-        z, y, x = np.meshgrid(
-            (np.arange(depth, dtype=np.float32) * 2 + 1) / depth - 1,
-            (np.arange(height, dtype=np.float32) * 2 + 1) / height - 1,
-            (np.arange(width, dtype=np.float32) * 2 + 1) / width - 1,
-            indexing="ij",
-        )
-        sampling_grid = np.stack((x, y, z), axis=-1)
+        sampling_grid = _synthetic_3d_sampling_grid(depth, height, width)
 
         def thunk() -> None:
             alb.remap3d(volume, sampling_grid, interpolation=cv2.INTER_LINEAR)
@@ -444,8 +446,7 @@ def _registry_volume_batches() -> list[tuple[str, Callable[[Any, np.ndarray], Ca
         batch_size = 4
         image = img[:32, :40]
         height, width = image.shape[-3], image.shape[-2]
-        volume = np.repeat(image[np.newaxis, ...], depth, axis=0)
-        volumes = np.repeat(volume[np.newaxis, ...], batch_size, axis=0)
+        volumes = np.ascontiguousarray(np.broadcast_to(image[None, None, ...], (batch_size, depth, *image.shape)))
         matrix = np.array(
             ((0.95, 0.1, 0.0, 0.25), (0.0, 1.05, 0.1, -0.25), (0.05, 0.0, 1.0, 0.125)),
             dtype=np.float32,
@@ -458,17 +459,12 @@ def _registry_volume_batches() -> list[tuple[str, Callable[[Any, np.ndarray], Ca
         return thunk
 
     def remap_batch(alb: Any, img: np.ndarray) -> Callable[[], object]:
+        depth = 5
+        batch_size = 4
         image = img[:32, :40]
-        volume = np.repeat(image[np.newaxis, ...], 5, axis=0)
-        volumes = np.repeat(volume[np.newaxis, ...], 4, axis=0)
-        depth, height, width, _ = volume.shape
-        z, y, x = np.meshgrid(
-            (np.arange(depth, dtype=np.float32) * 2 + 1) / depth - 1,
-            (np.arange(height, dtype=np.float32) * 2 + 1) / height - 1,
-            (np.arange(width, dtype=np.float32) * 2 + 1) / width - 1,
-            indexing="ij",
-        )
-        sampling_grid = np.stack((x, y, z), axis=-1)
+        height, width = image.shape[-3], image.shape[-2]
+        volumes = np.ascontiguousarray(np.broadcast_to(image[None, None, ...], (batch_size, depth, *image.shape)))
+        sampling_grid = _synthetic_3d_sampling_grid(depth, height, width)
 
         def thunk() -> None:
             alb.remap3d(volumes, sampling_grid, interpolation=cv2.INTER_LINEAR)
@@ -551,10 +547,10 @@ def _registry_functions() -> list[tuple[str, Callable[[Any, np.ndarray], Callabl
         return thunk
 
     def aw(alb: Any, img: np.ndarray) -> Callable[[], object]:
-        img2 = (img // 2) if img.dtype == np.uint8 else (img * 0.5)
+        img2 = ((img // 2) if img.dtype == np.uint8 else (img * 0.5)).astype(img.dtype, copy=False)
 
         def thunk() -> None:
-            alb.add_weighted(img, 0.5, img2.astype(img.dtype, copy=False), 0.5)
+            alb.add_weighted(img, 0.5, img2, 0.5)
 
         return thunk
 
