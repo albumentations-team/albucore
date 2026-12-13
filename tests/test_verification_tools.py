@@ -1160,3 +1160,24 @@ def test_agent_skill_check_validates_optional_evals(tmp_path, content, expected)
     for problem, fragment in zip(problems, expected, strict=True):
         assert problem.startswith(".agents/skills/linked/evals/evals.json: ")
         assert fragment in problem
+
+
+def test_ci_matrix_reads_each_workflow_once_per_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    read_counts: dict[Path, int] = {}
+    original_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if ".github/workflows" in self.as_posix():
+            read_counts[self] = read_counts.get(self, 0) + 1
+        return original_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+
+    assert ci_matrix.check() == []
+    assert read_counts
+    assert all(count == 1 for count in read_counts.values()), read_counts
+
+    assert ci_matrix.check() == []
+    assert all(count == 2 for count in read_counts.values()), read_counts
