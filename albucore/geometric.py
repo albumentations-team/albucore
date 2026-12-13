@@ -1588,6 +1588,10 @@ def _can_resize3d_numpy_nearest_take(volume: np.ndarray, size: tuple[int, int, i
     if (new_height, new_width) == (height, width):
         return True
     if new_depth == depth:
+        if (new_height < height and new_width > width) or (new_height > height and new_width < width):
+            return bool(channels > 1)
+        if new_height > height and new_width > width:
+            return bool(channels > MAX_OPENCV_WORKING_CHANNELS)
         return False
     if new_height < height and new_width < width:
         return channels > 1 or volume.size >= _RESIZE3D_NEAREST_TAKE_SINGLE_CHANNEL_MIN_ELEMENTS
