@@ -428,3 +428,44 @@ def test_resize3d_torch_noncontiguous_and_identity_contract() -> None:
     assert result.shape == (5, 4, 6, 8)
     identity_size = (volume.shape[1], volume.shape[2], volume.shape[3])
     assert resize3d(volume, identity_size) is volume
+
+
+@pytest.mark.parametrize("channels", [1, 3, 9, 520])
+@pytest.mark.parametrize("size", [(8, 6, 10), (12, 6, 10)])
+@pytest.mark.parametrize("layout", ["contiguous", "strided_spatial", "strided_channel", "readonly"])
+def test_resize3d_float16_nearest_preserves_bits_outside_gather_route(
+    channels: int,
+    size: tuple[int, int, int],
+    layout: str,
+) -> None:
+    special = np.array([-0.0, 0.0, 6e-8, -6e-8, np.inf, -np.inf, 1.5, -2.5], dtype=np.float16)
+    base_channels = channels * 2 if layout == "strided_channel" else channels
+    base = np.resize(special, (16, 24, 28, base_channels)).astype(np.float16)
+    if layout == "strided_spatial":
+        volume = base[::2, ::2, ::2, :]
+    elif layout == "strided_channel":
+        volume = base[:8, :12, :14, ::2]
+    elif layout == "readonly":
+        volume = base[:8, :12, :14, :]
+        volume.flags.writeable = False
+    else:
+        volume = base[:8, :12, :14, :]
+
+    result = resize3d(volume, size, interpolation=cv2.INTER_NEAREST, antialias=False)
+    expected = resize3d(volume.astype(np.float32), size, interpolation=cv2.INTER_NEAREST, antialias=False).astype(
+        np.float16,
+    )
+
+    assert result.dtype == np.float16
+    assert result.shape == (*size, channels)
+    np.testing.assert_array_equal(result.view(np.uint16), expected.view(np.uint16))
+
+
+def test_resize3d_float16_nearest_with_antialias_uses_area_filtering() -> None:
+    volume = np.zeros((4, 8, 8, 1), dtype=np.float16)
+    volume[:, 0, 0, 0] = np.float16(4.0)
+
+    result = resize3d(volume, (4, 4, 4), interpolation=cv2.INTER_NEAREST, antialias=True)
+
+    assert result.dtype == np.float16
+    assert result[0, 0, 0, 0] == np.float16(1.0)

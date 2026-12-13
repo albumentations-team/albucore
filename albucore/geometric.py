@@ -2041,6 +2041,8 @@ def resize3d(
         ):
             return _resize3d_numpy_linear_depth_one(volume, size)
         if volume.dtype == np.float16:
+            if interpolation == cv2.INTER_NEAREST and not antialias:
+                return _resize3d_numpy(volume.view(np.uint16), size, interpolation, antialias).view(np.float16)
             float32_volume = _cast_float_numpy(volume, np.float32)
             result = _resize3d_numpy(float32_volume, size, interpolation, antialias)
             return _cast_float_numpy(result, np.float16)
