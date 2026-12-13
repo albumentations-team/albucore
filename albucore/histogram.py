@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from albucore.lut import apply_uint8_lut
-from albucore.utils import _MAX_OPENCV_CHANNELS, NUM_RGB_CHANNELS
+from albucore.utils import _MAX_OPENCV_CHANNELS, MAX_OPENCV_WORKING_CHANNELS, NUM_RGB_CHANNELS
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -64,9 +64,17 @@ def _equalize_cv_unmasked(img: NDArray[np.uint8]) -> NDArray[np.uint8]:
     channels = img.shape[-1]
     if channels == 1:
         return np.asarray(cv2.equalizeHist(img[..., 0]), dtype=np.uint8)[..., None]
-    if channels <= _MAX_OPENCV_CHANNELS:
+    if channels <= MAX_OPENCV_WORKING_CHANNELS:
         planes = [cv2.equalizeHist(plane) for plane in cv2.split(img)]
         return np.asarray(cv2.merge(planes), dtype=np.uint8)
+    if channels <= _MAX_OPENCV_CHANNELS:
+        result = np.empty_like(img, order="C")
+        plane = np.empty(img.shape[:2], dtype=np.uint8)
+        for channel in range(channels):
+            cv2.extractChannel(img, channel, dst=plane)
+            cv2.equalizeHist(plane, dst=plane)
+            cv2.insertChannel(plane, result, channel)
+        return result
 
     result = np.empty_like(img)
     for channel in range(channels):
