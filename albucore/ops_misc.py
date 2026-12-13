@@ -96,8 +96,12 @@ def _median_blur_uint8(
             dst = np.empty_like(img, order="C")
         return cast("NDArray[np.uint8]", cv2.medianBlur(img, ksize, dst=dst))
     result = np.empty_like(img, order="C") if dst is None else dst
-    for channel, plane in enumerate(cv2.split(img)):
-        result[..., channel] = cv2.medianBlur(plane, ksize)
+    plane = np.empty(img.shape[:2], dtype=np.uint8)
+    blurred_plane = np.empty(img.shape[:2], dtype=np.uint8)
+    for channel in range(img.shape[-1]):
+        cv2.extractChannel(img, channel, dst=plane)
+        cv2.medianBlur(plane, ksize, dst=blurred_plane)
+        cv2.insertChannel(blurred_plane, result, channel)
     return result
 
 

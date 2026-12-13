@@ -446,3 +446,85 @@ def test_morphology_float16_nonnegative_matches_float32_bits(
     assert actual.flags.writeable
     assert not np.shares_memory(actual, image)
     np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
+
+
+@pytest.mark.parametrize("channels", [3, 9])
+@pytest.mark.parametrize("readonly", [False, True])
+def test_convolve_per_channel_float32_contiguous_preserves_input(channels: int, readonly: bool) -> None:
+    rng = np.random.default_rng(322)
+    image = rng.uniform(0.0, 1.0, (16, 20, channels)).astype(np.float32)
+    if readonly:
+        image.flags.writeable = False
+    snapshot = image.copy()
+    kernels = rng.uniform(-0.2, 0.4, (channels, 3, 3)).astype(np.float32)
+
+    result = core.convolve(image, kernels)
+
+    np.testing.assert_array_equal(image, snapshot)
+    assert result.flags.writeable
+    assert not np.shares_memory(result, image)
+    expected = np.stack(
+        [np.clip(cv2.filter2D(snapshot[..., ch], ddepth=-1, kernel=kernels[ch]), 0.0, 1.0) for ch in range(channels)],
+        axis=-1,
+    )
+    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-6)
+
+
+def test_unsharp_mask_uint8_cmp_le_and_float32_inf_parity() -> None:
+    rng = np.random.default_rng(3220)
+    u8 = rng.integers(0, 256, (16, 20, 3), dtype=np.uint8)
+    blurred_u8 = cv2.GaussianBlur(u8, (5, 5), sigmaX=1.0)
+    sharpened_u8 = cv2.addWeighted(u8, 1.5, blurred_u8, -0.5, 0)
+    gt_mask = cv2.compare(cv2.absdiff(u8, blurred_u8), np.array(10, dtype=np.uint8), cv2.CMP_GT)
+    np.bitwise_not(gt_mask, out=gt_mask)
+    cv2.copyTo(u8, gt_mask, sharpened_u8)
+
+    np.testing.assert_array_equal(core.unsharp_mask(u8, ksize=5, sigma=1.0, alpha=0.5, threshold=10), sharpened_u8)
+
+    f32 = rng.uniform(0.0, 1.0, (16, 20, 3)).astype(np.float32)
+    f32[4, 5, 0] = np.inf
+    result_f32 = core.unsharp_mask(f32, ksize=5, sigma=1.0, alpha=0.5, threshold=10)
+    assert np.isinf(result_f32[4, 5, 0])
+
+
+@pytest.mark.parametrize("channels", [2, 9])
+@pytest.mark.parametrize("layout", ["contiguous", "strided", "readonly"])
+def test_median_blur_uint8_k7_bounded_scratch(channels: int, layout: str) -> None:
+    rng = np.random.default_rng(3221)
+    base = rng.integers(0, 256, (24, 32, channels), dtype=np.uint8)
+    if layout == "strided":
+        image = base[::2, ::2, :]
+    elif layout == "readonly":
+        image = base.copy()
+        image.flags.writeable = False
+    else:
+        image = base
+
+    result = core.median_blur(image, ksize=7)
+    expected = np.stack([cv2.medianBlur(image[..., ch], 7) for ch in range(channels)], axis=-1)
+
+    assert result.dtype == np.uint8
+    assert result.flags.c_contiguous
+    assert result.flags.writeable
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("channels", [3, 9])
+@pytest.mark.parametrize("layout", ["contiguous", "strided", "readonly"])
+def test_equalize_uint8_cv_unmasked_routes(channels: int, layout: str) -> None:
+    rng = np.random.default_rng(3222)
+    base = rng.integers(0, 256, (24, 32, channels), dtype=np.uint8)
+    if layout == "strided":
+        image = base[::2, ::2, :]
+    elif layout == "readonly":
+        image = base.copy()
+        image.flags.writeable = False
+    else:
+        image = base
+
+    result = core.equalize_uint8(image, mode="cv")
+    expected = np.stack([cv2.equalizeHist(image[..., ch]) for ch in range(channels)], axis=-1)
+
+    assert result.dtype == np.uint8
+    assert result.flags.writeable
+    np.testing.assert_array_equal(result, expected)

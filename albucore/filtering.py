@@ -281,7 +281,7 @@ def convolve(img: ImageArrayT, kernel: NDArray[Any], border_mode: int = cv2.BORD
     if kernel.ndim == 2 and img.shape[-1] > _MAX_OPENCV_CHANNELS:
         return cast("ImageArrayT", maybe_process_in_chunks(convolve, kernel=kernel, border_mode=border_mode)(img))
     is_half = img.dtype.type is np.float16
-    reuse_working = is_half or kernel.ndim == 3 or not img.flags.c_contiguous
+    reuse_working = is_half or not img.flags.c_contiguous or (kernel.ndim == 3 and img.dtype.type is not np.float32)
     working = _opencv_working_image(img, copy=reuse_working)
     result = working if reuse_working else np.empty_like(working)
     if kernel.ndim == 2:
@@ -366,12 +366,10 @@ def unsharp_mask(image: ImageArrayT, ksize: int, sigma: float, alpha: float, thr
         np.clip(sharpened, 0, 1, out=sharpened)
     if threshold > 0:
         cv2.absdiff(working, blurred, dst=blurred)
-        threshold_value = (
-            np.array(threshold / 255.0, dtype=np.float32)
-            if working.dtype == np.float32
-            else np.array(min(threshold, 255), dtype=np.uint8)
-        )
-        mask = cv2.compare(blurred, threshold_value, cv2.CMP_GT)
-        np.bitwise_not(mask, out=mask)
+        if working.dtype == np.uint8:
+            mask = cv2.compare(blurred, np.array(min(threshold, 255), dtype=np.uint8), cv2.CMP_LE)
+        else:
+            mask = cv2.compare(blurred, np.array(threshold / 255.0, dtype=np.float32), cv2.CMP_GT)
+            np.bitwise_not(mask, out=mask)
         cv2.copyTo(working, mask, sharpened)
     return cast("ImageArrayT", convert_dtype(sharpened, input_dtype) if input_dtype.type is np.float16 else sharpened)
