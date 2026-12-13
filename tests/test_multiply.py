@@ -338,3 +338,60 @@ def test_multiply_uint8_large_integer_scalar_saturates(scalar: float, height: in
     result = multiply(image, scalar, out=destination)
 
     np.testing.assert_array_equal(result, expected, strict=True)
+
+
+@pytest.mark.parametrize("shape", [(128, 160, 9), (32, 48, 9), (2, 64, 96, 9)])
+@pytest.mark.parametrize("exact_controls", [True, False])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "strided_out"])
+def test_multiply_float16_c9_row_vector(
+    shape: tuple[int, ...],
+    exact_controls: bool,
+    output_mode: str,
+) -> None:
+    rng = np.random.default_rng(363)
+    img = rng.uniform(-1.0, 1.0, shape).astype(np.float16)
+    img[..., 0, 0] = np.float16(6e-8)
+    img[..., 0, 1] = np.float16(-0.0)
+    img[..., 0, 2] = np.inf
+    img[..., 0, 3] = -np.inf
+
+    if exact_controls:
+        vec = np.linspace(0.875, 1.125, 9, dtype=np.float32)
+        with np.errstate(over="ignore", invalid="ignore"):
+            expected = np.multiply(img, vec.astype(np.float16))
+    else:
+        vec = np.linspace(0.81, 1.17, 9, dtype=np.float32)
+        with np.errstate(over="ignore", invalid="ignore"):
+            expected = np.empty_like(img)
+            np.multiply(img, vec, dtype=np.float32, out=expected, casting="unsafe")
+
+    if output_mode == "out_separate":
+        out = np.empty_like(img)
+    elif output_mode == "out_img":
+        out = img.copy()
+        img = out
+    elif output_mode == "strided_out":
+        backing = np.empty((*shape[:-2], shape[-2] * 2, 9), dtype=np.float16)
+        out = backing[..., ::2, :]
+    else:
+        out = None
+
+    result = multiply(img, vec, out=out)
+    assert result.dtype == np.float16
+    if out is not None:
+        assert result is out
+    if exact_controls:
+        np.testing.assert_allclose(result, expected, rtol=1e-3, atol=1e-5)
+    else:
+        np.testing.assert_array_equal(result, expected)
+
+
+def test_multiply_float16_c9_reversed_singleton_axis() -> None:
+    rng = np.random.default_rng(3630)
+    img = rng.uniform(-1.0, 1.0, (1, 128, 160, 9)).astype(np.float16)[::-1]
+    out = np.empty((1, 128, 160, 9), dtype=np.float16)[::-1]
+    vec = np.linspace(0.875, 1.125, 9, dtype=np.float32)
+    expected = np.multiply(img, vec.astype(np.float16))
+    result = multiply(img, vec, out=out)
+    assert result is out
+    np.testing.assert_allclose(result, expected, rtol=1e-3, atol=1e-5)

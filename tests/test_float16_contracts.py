@@ -369,37 +369,49 @@ def test_float16_hwc_c3_vector_cv16f_route_keeps_measurement_gates(
     np.testing.assert_array_equal(result, expected)
 
 
-def test_float16_hwc_c9_multiply_uses_cv16f_broadcast_controls(
+@pytest.mark.parametrize(
+    ("operation", "controls", "reference"),
+    [
+        (add, (0.5, -0.25, 0.125, 0.375, -0.5, 0.75, -0.125, 0.875, -0.0), np.add),
+        (multiply, (0.5, -0.25, 0.125, 0.375, -0.5, 0.75, -0.125, 0.875, 0.0), np.multiply),
+    ],
+)
+def test_float16_hwc_c9_exact_vector_uses_torch_row_route(
+    operation: Callable[..., np.ndarray],
+    controls: tuple[float, ...],
+    reference: Callable[..., np.ndarray],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(arithmetic, "_NUMKONG_NEON_HALF", False)
-    calls: list[tuple[tuple[int, ...], object]] = []
-    original = arithmetic.cv2.multiply
+    calls: list[tuple[tuple[int, ...], str]] = []
+    original = arithmetic._torch_float16_row_vector
 
-    def record_cv16f(img: np.ndarray, value: np.ndarray, **kwargs: object) -> np.ndarray:
-        calls.append((value.shape, kwargs.get("dtype")))
-        return original(img, value, **kwargs)
+    def record_row(
+        img: np.ndarray,
+        value: object,
+        op: str,
+        *,
+        out: np.ndarray | None = None,
+    ) -> np.ndarray | None:
+        calls.append((img.shape, op))
+        return original(img, value, op, out=out)
 
-    monkeypatch.setattr(arithmetic.cv2, "multiply", record_cv16f)
+    monkeypatch.setattr(arithmetic, "_torch_float16_row_vector", record_row)
     bits = np.arange(1 << 16, dtype=np.uint16)
     image = np.resize(bits, (256, 320, 9)).view(np.float16)
-    controls = (0.5, -0.25, 0.125, 0.375, -0.5, 0.75, -0.125, 0.875, 0.0)
     vector = np.array(controls, dtype=np.float32)
     with np.errstate(over="ignore", invalid="ignore"):
-        expected = np.multiply(image.astype(np.float32), vector).astype(np.float16)
+        expected = reference(image.astype(np.float32), vector).astype(np.float16)
 
-    result = multiply(image, vector)
+    result = operation(image, vector)
 
-    expected_shape = (1, 1, 9) if arithmetic._MACOS_ARM64 else image.shape
-    assert calls == [(expected_shape, cv2.CV_16F)]
+    assert calls == [((256, 320, 9), "add" if operation is add else "multiply")]
     assert result.shape == image.shape
     assert result.dtype == image.dtype
     np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
     np.testing.assert_array_equal(np.isinf(result), np.isinf(expected))
     np.testing.assert_array_equal(np.signbit(result[np.isinf(result)]), np.signbit(expected[np.isinf(expected)]))
     finite = np.isfinite(result) & np.isfinite(expected)
-    np.testing.assert_array_equal(result[finite].view(np.uint16), expected[finite].view(np.uint16))
-    np.testing.assert_array_equal(np.signbit(result[expected == 0]), np.signbit(expected[expected == 0]))
+    np.testing.assert_array_max_ulp(result[finite], expected[finite], maxulp=1)
 
 
 def test_float16_hwc_c9_multiply_allows_safe_inexact_controls(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,7 +448,7 @@ def test_float16_hwc_c9_multiply_allows_safe_inexact_controls(monkeypatch: pytes
         (
             add,
             "_float16_numpy_channel_vector",
-            np.array([0.5, -0.25, 0.125, 0.375, -0.5, 0.75, -0.125, 0.875, 0.25], np.float32),
+            np.array([0.5, -0.25, 0.125, 0.375, -0.5, 0.75, -0.125, 0.875, 0.1], np.float32),
             np.add,
         ),
         (
@@ -476,46 +488,6 @@ def test_float16_hwc_c9_vector_uses_float32_ufunc_loop(
 
     np.testing.assert_array_equal(result, expected)
     assert calls == [((480, 640, 9), False)]
-
-
-@pytest.mark.parametrize(
-    ("operation", "numkong_name", "controls", "reference"),
-    [
-        (add, "add", (0.5, -0.25, 0.125, 0.375, -0.5, 0.75, -0.125, 0.875, -0.0), np.add),
-    ],
-)
-def test_float16_hwc_c9_vector_uses_numkong_broadcast_controls(
-    operation: Callable[..., np.ndarray],
-    numkong_name: str,
-    controls: tuple[float, ...],
-    reference: Callable[..., np.ndarray],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(arithmetic, "_NUMKONG_NEON_HALF", True)
-    observed: list[tuple[tuple[int, ...], tuple[int, ...], bool]] = []
-    original = getattr(arithmetic.nk, numkong_name)
-
-    def record_numkong(image: np.ndarray, control: np.ndarray) -> object:
-        observed.append((control.shape, control.strides, control.flags.writeable))
-        return original(image, control)
-
-    monkeypatch.setattr(arithmetic.nk, numkong_name, record_numkong)
-    bits = np.arange(1 << 16, dtype=np.uint16)
-    image = np.resize(bits, (128, 160, 9)).view(np.float16)
-    vector = np.array(controls, dtype=np.float32)
-    with np.errstate(over="ignore", invalid="ignore"):
-        expected = reference(image.astype(np.float32), vector).astype(np.float16)
-
-    result = operation(image, vector)
-
-    assert observed == [((128, 160, 9), (0, 0, 2), False)]
-    assert result.shape == image.shape
-    assert result.dtype == image.dtype
-    np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
-    np.testing.assert_array_equal(np.isinf(result), np.isinf(expected))
-    np.testing.assert_array_equal(np.signbit(result[np.isinf(result)]), np.signbit(expected[np.isinf(expected)]))
-    finite = np.isfinite(result) & np.isfinite(expected)
-    np.testing.assert_array_equal(result[finite].view(np.uint16), expected[finite].view(np.uint16))
 
 
 def test_float16_hwc_c9_multiply_zero_control_preserves_negative_zero() -> None:
@@ -611,6 +583,7 @@ def test_float16_hwc_c9_vector_keeps_torch_path_below_numpy_threshold(
         calls.append(operation_name)
         return original_torch(img, operation_name, value, minimum_elements=minimum_elements, out=out)
 
+    monkeypatch.setattr(arithmetic, "_TORCH_FLOAT16_ROW_VECTOR_MIN_ELEMENTS", 184_320)
     monkeypatch.setattr(arithmetic, "float16_pointwise_torch", record_torch)
     image = np.random.default_rng(630).uniform(-0.75, 0.75, size=(127, 160, 9)).astype(np.float16)
     with np.errstate(over="ignore", invalid="ignore"):

@@ -38,6 +38,7 @@ from albucore.utils import (
     _is_float32_image,
     _is_uint8_image,
     _opencv_elementwise_view,
+    _torch_can_wrap,
     clip,
     convert_value,
     get_num_channels,
@@ -58,6 +59,7 @@ _FLOAT32_COMPATIBLE_OPERAND_DTYPES: frozenset[np.dtype[Any]] = frozenset(
     np.dtype(dtype) for dtype in (np.bool_, np.uint8, np.int8, np.uint16, np.int16, np.float16, np.float32)
 )
 _TORCH_FLOAT16_MIN_ELEMENTS = 16_384
+_TORCH_FLOAT16_ROW_VECTOR_MIN_ELEMENTS = 65_536 if _MACOS_ARM64 else _TORCH_FLOAT16_MIN_ELEMENTS
 _TORCH_FLOAT16_COMPOUND_MIN_ELEMENTS = 4_096 if _MACOS_ARM64 else 1_024 if _LINUX_X86_64 else 230_400
 _NUMKONG_FLOAT16_MIN_ELEMENTS = 20_480
 # AVX-512 FP16 NumKong ("sapphire") is the only x86 profile that was measured.
@@ -161,6 +163,55 @@ def _opencv_float16_three_channel_vector(
     else:
         result = cv2.multiply(source, scalar, dtype=cv2.CV_16F, dst=destination)
     return cast("NDArray[np.float16]", result.reshape(img.shape)) if out is None else out
+
+
+def _torch_float16_row_vector(
+    img: NDArray[np.float16],
+    value: object,
+    operation: Literal["add", "multiply"],
+    *,
+    out: NDArray[np.float16] | None = None,
+) -> NDArray[np.float16] | None:
+    """Apply an exact half-representable channel vector across contiguous (N*H, W*C) rows via Torch."""
+    channels = img.shape[-1]
+    if (
+        channels <= 1
+        or not img.flags.c_contiguous
+        or not img.flags.writeable
+        or not _torch_can_wrap(img)
+        or any(s < 0 for s in img.strides)
+        or img.ndim < 3
+        or img.size < _TORCH_FLOAT16_ROW_VECTOR_MIN_ELEMENTS
+        or not isinstance(value, np.ndarray)
+        or value.ndim != 1
+        or value.size != channels
+        or value.dtype not in (np.float16, np.float32)
+        or not np.all(np.isfinite(value))
+    ):
+        return None
+    if out is not None and (
+        not out.flags.c_contiguous
+        or not out.flags.writeable
+        or not _torch_can_wrap(out)
+        or any(s < 0 for s in out.strides)
+    ):
+        return None
+    with np.errstate(over="ignore", invalid="ignore"):
+        controls = value.astype(np.float16, copy=False)
+    if value.dtype != np.float16 and not np.array_equal(value, controls.astype(np.float32)):
+        return None
+    if not controls.flags.c_contiguous or not controls.flags.writeable or any(s < 0 for s in controls.strides):
+        controls = np.array(controls, copy=True, order="C")
+    width = img.shape[-2]
+    rows = torch.from_numpy(img).reshape(-1, width * channels)
+    row_controls = torch.from_numpy(controls).repeat(width)
+    result = np.empty_like(img) if out is None else out
+    destination = torch.from_numpy(result).reshape(rows.shape)
+    if operation == "multiply":
+        torch.mul(rows, row_controls, out=destination)
+    else:
+        torch.add(rows, row_controls, out=destination)
+    return result
 
 
 def _numpy_float16_c9_vector_eligible(img: NDArray[np.float16], value: object) -> bool:
@@ -544,6 +595,8 @@ def _multiply_channels(
         destination = cast("NDArray[np.float16] | None", out)
         result = _opencv_float16_three_channel_vector(img, value, "multiply", out=destination)
         if result is None:
+            result = _torch_float16_row_vector(img, value, "multiply", out=destination)
+        if result is None:
             result = _opencv_float16_c9_multiply_vector(img, value, out=destination)
         if result is None and _numpy_float16_c9_vector_eligible(img, value):
             return _float16_numpy_channel_vector(img, value, "multiply", out=destination)
@@ -844,6 +897,8 @@ def _add_channels(
     if _is_float16_image(img):
         destination = cast("NDArray[np.float16] | None", out)
         result = _opencv_float16_three_channel_vector(img, value, "add", out=destination)
+        if result is None:
+            result = _torch_float16_row_vector(img, value, "add", out=destination)
         if result is None:
             result = _numkong_float16_c9_add_channels(img, value, out=destination)
         if result is None and _numpy_float16_c9_vector_eligible(img, value):

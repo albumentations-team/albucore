@@ -655,3 +655,46 @@ def test_add_uint8_rgb_vector_routes_by_sign(
         assert result is destination
     opencv_expected = all(0 <= np.trunc(control) <= 255 for control in controls)
     assert bool(calls) == opencv_expected
+
+
+@pytest.mark.parametrize("shape", [(128, 160, 9), (32, 48, 9), (2, 64, 96, 9)])
+@pytest.mark.parametrize("exact_controls", [True, False])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "strided_out"])
+def test_add_float16_c9_row_vector(
+    shape: tuple[int, ...],
+    exact_controls: bool,
+    output_mode: str,
+) -> None:
+    rng = np.random.default_rng(362)
+    img = rng.uniform(-1.0, 1.0, shape).astype(np.float16)
+    img[..., 0, 0] = np.float16(6e-8)
+    img[..., 0, 1] = np.float16(-0.0)
+    img[..., 0, 2] = np.inf
+    img[..., 0, 3] = -np.inf
+
+    if exact_controls:
+        vec = np.linspace(0.875, 1.125, 9, dtype=np.float32)
+        with np.errstate(over="ignore", invalid="ignore"):
+            expected = np.add(img, vec.astype(np.float16))
+    else:
+        vec = np.linspace(0.81, 1.17, 9, dtype=np.float32)
+        with np.errstate(over="ignore", invalid="ignore"):
+            expected = np.empty_like(img)
+            np.add(img, vec, dtype=np.float32, out=expected, casting="unsafe")
+
+    if output_mode == "out_separate":
+        out = np.empty_like(img)
+    elif output_mode == "out_img":
+        out = img.copy()
+        img = out
+    elif output_mode == "strided_out":
+        backing = np.empty((*shape[:-2], shape[-2] * 2, 9), dtype=np.float16)
+        out = backing[..., ::2, :]
+    else:
+        out = None
+
+    result = add(img, vec, out=out)
+    assert result.dtype == np.float16
+    if out is not None:
+        assert result is out
+    np.testing.assert_array_equal(result, expected)
