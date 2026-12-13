@@ -273,3 +273,57 @@ def test_normalize_float16_row_tiled_controls(shape, output_mode):
     np.testing.assert_allclose(result, expected, rtol=2e-3, atol=2e-4)
     if output_mode == "out_img":
         assert result.shape == img_orig.shape
+
+
+@pytest.mark.parametrize("dtype_name", ["uint8", "float32"])
+@pytest.mark.parametrize(
+    ("shape", "layout"),
+    [((4, 1, 12, 16), "NCHW"), ((4, 3, 12, 16), "NCHW"), ((2, 9, 12, 16), "NCHW"), ((2, 3, 4, 6, 8), "NCDHW")],
+)
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "out_strided"])
+def test_normalize_tensor_batch_shared_channel_controls(dtype_name, shape, layout, output_mode):
+    import torch
+
+    if dtype_name == "uint8" and output_mode == "out_img":
+        pytest.skip("uint8 normalize writes float32 output")
+
+    rng = np.random.default_rng(338)
+    channels = shape[1]
+    mean = np.linspace(0.25, 0.75, channels, dtype=np.float32)
+    denom = np.linspace(0.5, 1.5, channels, dtype=np.float32)
+
+    if dtype_name == "uint8":
+        img_np = rng.integers(0, 256, size=shape, dtype=np.uint8)
+        img = torch.from_numpy(img_np.copy()).contiguous()
+    else:
+        img_np = rng.uniform(-1.0, 1.0, size=shape).astype(np.float32)
+        img_np[:, :, 0, 0] = mean.reshape(1, channels, *([1] * (len(shape) - 4)))
+        img = torch.from_numpy(img_np.copy()).contiguous()
+
+    m_b = mean.reshape(1, channels, *([1] * (len(shape) - 2)))
+    d_b = denom.reshape(1, channels, *([1] * (len(shape) - 2)))
+    expected = (img_np.astype(np.float32) - m_b) * d_b
+
+    backing = None
+    if output_mode == "out_separate":
+        out = torch.empty(shape, dtype=torch.float32)
+    elif output_mode == "out_img":
+        out = img
+    elif output_mode == "out_strided":
+        backing = torch.full((*shape[:-1], shape[-1] * 2), -99.0, dtype=torch.float32)
+        out = backing[..., ::2]
+    else:
+        out = None
+    result = normalize(img, mean, denom, layout=layout, out=out)
+
+    assert result.dtype == torch.float32
+    if out is not None:
+        assert result is out
+        if backing is not None:
+            np.testing.assert_array_equal(backing[..., 1::2].numpy(), -99.0)
+    else:
+        assert result is not img
+        assert result.is_contiguous()
+    if dtype_name == "float32":
+        np.testing.assert_array_equal(result.numpy()[:, :, 0, 0], 0)
+    np.testing.assert_allclose(result.numpy(), expected, rtol=1e-6, atol=1e-6)
