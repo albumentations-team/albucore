@@ -372,3 +372,75 @@ def test_remap3d_contiguous_float32_batch_selects_preallocated_output(
     assert (calls == 1) is expect_preallocated
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     torch.testing.assert_close(volumes, original_volume, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("container", ["numpy", "torch"])
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize(
+    ("interpolation", "border_mode", "border_value"),
+    [
+        (cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, None),
+        (cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, 0.0),
+        (cv2.INTER_NEAREST, cv2.BORDER_REPLICATE, None),
+        (cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, 12.6),
+        (cv2.INTER_LINEAR, cv2.BORDER_CONSTANT, None),
+        (cv2.INTER_LINEAR, cv2.BORDER_REPLICATE, None),
+    ],
+)
+def test_remap3d_uint8_nearest_direct_cast_and_restoration(
+    container: str,
+    batched: bool,
+    interpolation: int,
+    border_mode: int,
+    border_value: float | None,
+) -> None:
+    rng = np.random.default_rng(329)
+    shape = (2, 4, 6, 8, 3) if batched else (4, 6, 8, 3)
+    volume_np = rng.integers(0, 256, size=shape, dtype=np.uint8)
+    # Include half-voxel ties (-0.5, 0.0, 0.5) and out-of-range coordinates (-1.5, 1.5).
+    z_coords = np.array([-1.0, 0.5, 1.5, 4.5], dtype=np.float32)[:, None, None]
+    y_coords = np.array([-0.5, 0.0, 2.5, 5.5, 6.5], dtype=np.float32)[None, :, None]
+    x_coords = np.array([-1.0, 0.5, 3.5, 7.5, 8.5], dtype=np.float32)[None, None, :]
+    zz, yy, xx = np.broadcast_arrays(z_coords, y_coords, x_coords)
+    grid = _voxel_grid(xx, yy, zz, (4, 6, 8))
+
+    fill = 0.0 if border_value is None else border_value
+    working = torch.from_numpy(volume_np.copy())
+    if not batched:
+        working = working.unsqueeze(0)
+    working_ncdhw = working.permute(0, 4, 1, 2, 3).to(torch.float32)
+    grid_t = torch.from_numpy(grid).unsqueeze(0).expand(working_ncdhw.shape[0], -1, -1, -1, -1)
+    mode = "nearest" if interpolation == cv2.INTER_NEAREST else "bilinear"
+    padding_mode = "zeros" if border_mode == cv2.BORDER_CONSTANT else "border"
+    with torch.no_grad():
+        ref = torch.nn.functional.grid_sample(
+            working_ncdhw - fill if (border_mode == cv2.BORDER_CONSTANT and fill != 0.0) else working_ncdhw,
+            grid_t,
+            mode=mode,
+            padding_mode=padding_mode,
+            align_corners=False,
+        )
+        if border_mode == cv2.BORDER_CONSTANT and fill != 0.0:
+            ref = ref.add_(fill)
+        expected_ncdhw = torch.clamp(ref, 0.0, 255.0).add_(0.5).to(torch.uint8)
+
+    if container == "numpy":
+        result = remap3d(volume_np, grid, interpolation=interpolation, border_mode=border_mode, border_value=border_value)
+        expected_np = expected_ncdhw.permute(0, 2, 3, 4, 1).numpy()
+        if not batched:
+            expected_np = expected_np[0]
+        assert result.dtype == np.uint8
+        np.testing.assert_array_equal(result, expected_np)
+    else:
+        volume_t = torch.from_numpy(volume_np.copy())
+        volume_t = volume_t.permute(0, 4, 1, 2, 3) if batched else volume_t.permute(3, 0, 1, 2)
+        result_t = remap3d(
+            volume_t,
+            grid,
+            interpolation=interpolation,
+            border_mode=border_mode,
+            border_value=border_value,
+        )
+        expected_t = expected_ncdhw if batched else expected_ncdhw.squeeze(0)
+        assert result_t.dtype == torch.uint8
+        torch.testing.assert_close(result_t, expected_t, rtol=0, atol=0)
