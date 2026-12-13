@@ -488,11 +488,7 @@ def _warp_affine_float16(
     dst: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32] | None,
 ) -> NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32]:
     wide_result = warp_affine(_cast_float_numpy(img, np.float32), m, dsize, flags, border_mode, border_value)
-    result = _cast_float_numpy(wide_result, np.float16)
-    if dst is None:
-        return result
-    np.copyto(dst, result)
-    return dst
+    return _cast_float_numpy(wide_result, np.float16, out=cast("NDArray[np.float16] | None", dst))
 
 
 @overload
@@ -750,11 +746,7 @@ def warp_perspective(
             border_mode,
             border_value,
         )
-        restored = _cast_float_numpy(wide_result, np.float16)
-        if dst is None:
-            return restored
-        np.copyto(dst, restored)
-        return dst
+        return _cast_float_numpy(wide_result, np.float16, out=cast("NDArray[np.float16] | None", dst))
 
     if img.shape[-1] == 1 and dst is None and dsize[0] > 0 and dsize[1] > 0:
         dst = np.empty((dsize[1], dsize[0], 1), dtype=img.dtype)
@@ -1127,11 +1119,7 @@ def _remap_float16(
         border_mode,
         border_value,
     )
-    restored = _cast_float_numpy(wide_result, np.float16)
-    if dst is None:
-        return restored
-    np.copyto(dst, restored)
-    return dst
+    return _cast_float_numpy(wide_result, np.float16, out=cast("NDArray[np.float16] | None", dst))
 
 
 @overload
