@@ -126,6 +126,56 @@ def _apply_per_channel_uint8_luts(
     return result
 
 
+def _tensor_planar_uint8_lut(
+    img: torch.Tensor,
+    lut: NDArray[np.uint8],
+    layout: TensorLayout,
+    *,
+    out: torch.Tensor | None,
+) -> torch.Tensor:
+    """Apply a ``(256, 1, C)`` table to contiguous channel-first storage without interleaving."""
+    channels = lut.shape[2]
+    if channels == 1:
+        return _tensor_shared_uint8_lut(img, np.ascontiguousarray(lut[:, 0, 0]), out=out)
+    tables = np.ascontiguousarray(lut[:, 0, :].T)
+    source = img.numpy()
+    result_tensor = torch.empty_like(img) if out is None else out
+    destination = result_tensor.numpy()
+    inplace = out is img
+    if layout in ("CHW", "CDHW"):
+        for channel in range(channels):
+            if inplace:
+                sz.translate(
+                    memoryview(cast("Any", source[channel])),
+                    memoryview(cast("Any", tables[channel])),
+                    inplace=True,
+                )
+            else:
+                sz.translate(
+                    memoryview(cast("Any", source[channel])),
+                    memoryview(cast("Any", tables[channel])),
+                    out=memoryview(cast("Any", destination[channel])),
+                )
+    else:
+        for batch_index in range(source.shape[0]):
+            src_item = source[batch_index]
+            dst_item = destination[batch_index]
+            for channel in range(channels):
+                if inplace:
+                    sz.translate(
+                        memoryview(cast("Any", src_item[channel])),
+                        memoryview(cast("Any", tables[channel])),
+                        inplace=True,
+                    )
+                else:
+                    sz.translate(
+                        memoryview(cast("Any", src_item[channel])),
+                        memoryview(cast("Any", tables[channel])),
+                        out=memoryview(cast("Any", dst_item[channel])),
+                    )
+    return result_tensor
+
+
 def _tensor_shared_uint8_lut(img: torch.Tensor, lut: NDArray[np.uint8], *, out: torch.Tensor | None) -> torch.Tensor:
     if out is None:
         if (
@@ -185,6 +235,23 @@ def _tensor_shared_uint8_lut(img: torch.Tensor, lut: NDArray[np.uint8], *, out: 
     return out
 
 
+def _apply_tensor_uint8_lut(
+    img: torch.Tensor,
+    lut: NDArray[np.uint8],
+    *,
+    out: torch.Tensor | None,
+    layout: TensorLayout | None,
+) -> torch.Tensor:
+    if lut.ndim == 1:
+        return _tensor_shared_uint8_lut(img, lut, out=out)
+    if layout is not None and img.is_contiguous() and (out is None or out.is_contiguous()):
+        return _tensor_planar_uint8_lut(img, lut, layout, out=out)
+    image_view = tensor_to_numpy_channel_last(img, layout)
+    output_view = None if out is None else image_view if out is img else tensor_to_numpy_channel_last(out, layout)
+    result = _apply_per_channel_uint8_luts(image_view, lut, out=output_view)
+    return numpy_to_tensor_layout(result, cast("TensorLayout", layout)) if out is None else out
+
+
 @overload
 def apply_uint8_lut(
     img: NDArray[np.uint8],
@@ -225,15 +292,7 @@ def apply_uint8_lut(
     The caller validates images, outputs, layout, table shape and table contiguity.
     """
     if isinstance(img, torch.Tensor):
-        tensor_out = cast("torch.Tensor | None", out)
-        if lut.ndim == 1:
-            return _tensor_shared_uint8_lut(img, lut, out=tensor_out)
-        image_view = tensor_to_numpy_channel_last(img, layout)
-        output_view = None
-        if tensor_out is not None:
-            output_view = image_view if tensor_out is img else tensor_to_numpy_channel_last(tensor_out, layout)
-        result = _apply_per_channel_uint8_luts(image_view, lut, out=output_view)
-        return numpy_to_tensor_layout(result, cast("TensorLayout", layout)) if tensor_out is None else tensor_out
+        return _apply_tensor_uint8_lut(img, lut, out=cast("torch.Tensor | None", out), layout=layout)
     if lut.ndim != 1:
         return _apply_per_channel_uint8_luts(img, lut, out=cast("NDArray[np.uint8] | None", out))
     if out is not None:

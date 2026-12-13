@@ -143,3 +143,50 @@ def test_apply_lut_scalar_hwc_matches_apply_uint8_lut(operation: str) -> None:
     a = _apply_lut(img, v, operation)
     b = apply_uint8_lut(img, lut)
     np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize(
+    ("shape", "layout"),
+    [
+        ((1, 8, 10), "CHW"),
+        ((3, 8, 10), "CHW"),
+        ((9, 8, 10), "CHW"),
+        ((2, 3, 8, 10), "NCHW"),
+        ((2, 9, 8, 10), "NCHW"),
+        ((3, 4, 6, 8), "CDHW"),
+        ((2, 9, 4, 6, 8), "NCDHW"),
+    ],
+)
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "out_strided"])
+def test_apply_uint8_lut_planar_tensor_routes(shape: tuple[int, ...], layout: str, output_mode: str) -> None:
+    import torch
+
+    rng = np.random.default_rng(344)
+    c_axis = 0 if layout in ("CHW", "CDHW") else 1
+    channels = shape[c_axis]
+    img_np = rng.integers(0, 256, size=shape, dtype=np.uint8)
+    lut = rng.integers(0, 256, size=(256, 1, channels), dtype=np.uint8)
+    img = torch.from_numpy(img_np.copy()).contiguous()
+
+    expected_np = np.empty_like(img_np)
+    for ch in range(channels):
+        slc = (ch,) if c_axis == 0 else (slice(None), ch)
+        expected_np[slc] = lut[img_np[slc], 0, ch]
+
+    if output_mode == "out_separate":
+        out = torch.empty_like(img)
+    elif output_mode == "out_img":
+        out = img
+    elif output_mode == "out_strided":
+        out = torch.empty((*shape[:-1], shape[-1] * 2), dtype=torch.uint8)[..., ::2]
+    else:
+        out = None
+
+    result = apply_uint8_lut(img, lut, out=out, layout=layout)  # type: ignore[arg-type]
+    if out is not None:
+        assert result is out
+    else:
+        assert result is not img
+        assert result.is_contiguous()
+        np.testing.assert_array_equal(img.numpy(), img_np)
+    np.testing.assert_array_equal(result.numpy(), expected_np)
