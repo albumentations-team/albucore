@@ -190,3 +190,113 @@ def test_apply_uint8_lut_planar_tensor_routes(shape: tuple[int, ...], layout: st
         assert result.is_contiguous()
         np.testing.assert_array_equal(img.numpy(), img_np)
     np.testing.assert_array_equal(result.numpy(), expected_np)
+
+
+@pytest.mark.parametrize("channels", [1, 3, 9])
+@pytest.mark.parametrize("lut_kind", ["shared_per_image", "per_channel_per_image"])
+@pytest.mark.parametrize("input_layout", ["contiguous", "strided_crop", "readonly"])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "out_strided"])
+def test_apply_uint8_lut_per_image_numpy_batch(
+    channels: int,
+    lut_kind: str,
+    input_layout: str,
+    output_mode: str,
+) -> None:
+    if input_layout == "readonly" and output_mode == "out_img":
+        pytest.skip("Cannot alias readonly input as out")
+
+    rng = np.random.default_rng(325)
+    batch_size = 3
+    base = rng.integers(0, 256, size=(batch_size, 16, 20, channels), dtype=np.uint8)
+    if input_layout == "strided_crop":
+        img = base[:, 2:14:2, 3:17:2, :]
+    elif input_layout == "readonly":
+        img = base.copy()
+        img.flags.writeable = False
+    else:
+        img = base
+    img_snapshot = img.copy()
+
+    if lut_kind == "shared_per_image":
+        lut = rng.integers(0, 256, size=(batch_size, 256), dtype=np.uint8)
+        expected = np.stack([lut[i, img_snapshot[i]] for i in range(batch_size)], axis=0)
+    else:
+        lut = rng.integers(0, 256, size=(batch_size, 256, 1, channels), dtype=np.uint8)
+        expected = np.empty_like(img_snapshot)
+        for i in range(batch_size):
+            for ch in range(channels):
+                expected[i, ..., ch] = lut[i, img_snapshot[i, ..., ch], 0, ch]
+
+    if output_mode == "out_separate":
+        out = np.empty_like(img_snapshot)
+    elif output_mode == "out_img":
+        out = img
+    elif output_mode == "out_strided":
+        out = np.empty((*img_snapshot.shape[:-1], channels * 2), dtype=np.uint8)[..., ::2]
+    else:
+        out = None
+
+    result = apply_uint8_lut(img, lut, out=out)
+    if out is not None:
+        assert result is out
+    else:
+        assert result is not img
+        assert result.flags.writeable
+        np.testing.assert_array_equal(img, img_snapshot)
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    ("shape", "layout"),
+    [
+        ((3, 1, 8, 10), "NCHW"),
+        ((3, 3, 8, 10), "NCHW"),
+        ((2, 9, 8, 10), "NCHW"),
+        ((2, 3, 4, 6, 8), "NCDHW"),
+    ],
+)
+@pytest.mark.parametrize("lut_kind", ["shared_per_image", "per_channel_per_image"])
+@pytest.mark.parametrize("input_layout", ["contiguous", "strided_crop"])
+@pytest.mark.parametrize("output_mode", ["allocate", "out_separate", "out_img", "out_strided"])
+def test_apply_uint8_lut_per_image_tensor_batch(
+    shape: tuple[int, ...],
+    layout: str,
+    lut_kind: str,
+    input_layout: str,
+    output_mode: str,
+) -> None:
+    import torch
+
+    rng = np.random.default_rng(3250)
+    batch_size, channels = shape[0], shape[1]
+    base_np = rng.integers(0, 256, size=(*shape[:-1], shape[-1] * 2), dtype=np.uint8)
+    base_t = torch.from_numpy(base_np)
+    img = base_t[..., ::2] if input_layout == "strided_crop" else base_t[..., : shape[-1]].contiguous()
+    img_snapshot = img.numpy().copy()
+
+    if lut_kind == "shared_per_image":
+        lut = rng.integers(0, 256, size=(batch_size, 256), dtype=np.uint8)
+        expected = np.stack([lut[i, img_snapshot[i]] for i in range(batch_size)], axis=0)
+    else:
+        lut = rng.integers(0, 256, size=(batch_size, 256, 1, channels), dtype=np.uint8)
+        expected = np.empty_like(img_snapshot)
+        for i in range(batch_size):
+            for ch in range(channels):
+                expected[i, ch] = lut[i, img_snapshot[i, ch], 0, ch]
+
+    if output_mode == "out_separate":
+        out = torch.empty_like(img)
+    elif output_mode == "out_img":
+        out = img
+    elif output_mode == "out_strided":
+        out = torch.empty((*shape[:-1], shape[-1] * 2), dtype=torch.uint8)[..., ::2]
+    else:
+        out = None
+
+    result = apply_uint8_lut(img, lut, out=out, layout=layout)  # type: ignore[arg-type]
+    if out is not None:
+        assert result is out
+    else:
+        assert result is not img
+        np.testing.assert_array_equal(img.numpy(), img_snapshot)
+    np.testing.assert_array_equal(result.numpy(), expected)

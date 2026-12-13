@@ -126,6 +126,106 @@ def _apply_per_channel_uint8_luts(
     return result
 
 
+def _apply_batch_uint8_luts(
+    img: NDArray[np.uint8],
+    luts: NDArray[np.uint8],
+    *,
+    out: NDArray[np.uint8] | None,
+) -> NDArray[np.uint8]:
+    """Apply per-image ``(N, 256)`` or ``(N, 256, 1, C)`` tables into one batch output."""
+    result = np.empty(img.shape, dtype=np.uint8) if out is None else out
+    if luts.ndim == 4:
+        if img.shape[-1] == 1:
+            luts = np.ascontiguousarray(luts[:, :, 0, 0])
+        else:
+            for index in range(img.shape[0]):
+                _apply_per_channel_uint8_luts(img[index], luts[index], out=result[index])
+            return result
+
+    if img.flags.c_contiguous and result.flags.c_contiguous and luts.flags.c_contiguous:
+        if img is result:
+            for index in range(img.shape[0]):
+                sz.translate(
+                    memoryview(cast("Any", result[index])),
+                    memoryview(cast("Any", luts[index])),
+                    inplace=True,
+                )
+        else:
+            for index in range(img.shape[0]):
+                sz.translate(
+                    memoryview(cast("Any", img[index])),
+                    memoryview(cast("Any", luts[index])),
+                    out=memoryview(cast("Any", result[index])),
+                )
+        return result
+
+    for index in range(img.shape[0]):
+        apply_uint8_lut(img[index], np.ascontiguousarray(luts[index]), out=result[index])
+    return result
+
+
+def _tensor_batch_shared_uint8_lut(
+    img: torch.Tensor,
+    luts: NDArray[np.uint8],
+    *,
+    out: torch.Tensor | None,
+) -> torch.Tensor:
+    """Apply per-image ``(N, 256)`` tables to contiguous batch Tensor storage."""
+    result_tensor = torch.empty_like(img) if out is None else out
+    source = img.numpy()
+    destination = result_tensor.numpy()
+    tables = np.ascontiguousarray(luts)
+    if out is img:
+        for index in range(source.shape[0]):
+            sz.translate(
+                memoryview(cast("Any", destination[index])),
+                memoryview(cast("Any", tables[index])),
+                inplace=True,
+            )
+    else:
+        for index in range(source.shape[0]):
+            sz.translate(
+                memoryview(cast("Any", source[index])),
+                memoryview(cast("Any", tables[index])),
+                out=memoryview(cast("Any", destination[index])),
+            )
+    return result_tensor
+
+
+def _tensor_batch_planar_uint8_lut(
+    img: torch.Tensor,
+    lut: NDArray[np.uint8],
+    *,
+    out: torch.Tensor | None,
+) -> torch.Tensor:
+    """Apply ``(N, 256, 1, C)`` tables to contiguous channel-first batch storage."""
+    channels = lut.shape[3]
+    if channels == 1:
+        return _tensor_batch_shared_uint8_lut(img, np.ascontiguousarray(lut[:, :, 0, 0]), out=out)
+    source = img.numpy()
+    result_tensor = torch.empty_like(img) if out is None else out
+    destination = result_tensor.numpy()
+    inplace = out is img
+    for batch_index in range(source.shape[0]):
+        tables = np.ascontiguousarray(lut[batch_index, :, 0, :].T)
+        src_item = source[batch_index]
+        dst_item = destination[batch_index]
+        for channel in range(channels):
+            if inplace:
+                sz.translate(
+                    memoryview(cast("Any", src_item[channel])),
+                    memoryview(cast("Any", tables[channel])),
+                    inplace=True,
+                )
+            else:
+                sz.translate(
+                    memoryview(cast("Any", src_item[channel])),
+                    memoryview(cast("Any", tables[channel])),
+                    out=memoryview(cast("Any", dst_item[channel])),
+                )
+    return result_tensor
+
+
 def _tensor_planar_uint8_lut(
     img: torch.Tensor,
     lut: NDArray[np.uint8],
@@ -133,7 +233,9 @@ def _tensor_planar_uint8_lut(
     *,
     out: torch.Tensor | None,
 ) -> torch.Tensor:
-    """Apply a ``(256, 1, C)`` table to contiguous channel-first storage without interleaving."""
+    """Apply ``(256, 1, C)`` or ``(N, 256, 1, C)`` tables to contiguous channel-first storage."""
+    if lut.ndim == 4:
+        return _tensor_batch_planar_uint8_lut(img, lut, out=out)
     channels = lut.shape[2]
     if channels == 1:
         return _tensor_shared_uint8_lut(img, np.ascontiguousarray(lut[:, 0, 0]), out=out)
@@ -244,11 +346,21 @@ def _apply_tensor_uint8_lut(
 ) -> torch.Tensor:
     if lut.ndim == 1:
         return _tensor_shared_uint8_lut(img, lut, out=out)
+    if lut.ndim == 2:
+        if img.is_contiguous() and (out is None or out.is_contiguous()):
+            return _tensor_batch_shared_uint8_lut(img, lut, out=out)
+        result_tensor = torch.empty_like(img) if out is None else out
+        for index in range(img.shape[0]):
+            _tensor_shared_uint8_lut(img[index], np.ascontiguousarray(lut[index]), out=result_tensor[index])
+        return result_tensor
     if layout is not None and img.is_contiguous() and (out is None or out.is_contiguous()):
         return _tensor_planar_uint8_lut(img, lut, layout, out=out)
     image_view = tensor_to_numpy_channel_last(img, layout)
     output_view = None if out is None else image_view if out is img else tensor_to_numpy_channel_last(out, layout)
-    result = _apply_per_channel_uint8_luts(image_view, lut, out=output_view)
+    if lut.ndim == 4:
+        result = _apply_batch_uint8_luts(image_view, lut, out=output_view)
+    else:
+        result = _apply_per_channel_uint8_luts(image_view, lut, out=output_view)
     return numpy_to_tensor_layout(result, cast("TensorLayout", layout)) if out is None else out
 
 
@@ -279,7 +391,7 @@ def apply_uint8_lut(
     out: NDArray[np.uint8] | torch.Tensor | None = None,
     layout: TensorLayout | None = None,
 ) -> NDArray[np.uint8] | torch.Tensor:
-    """Map uint8 values through a shared ``(256,)`` or per-channel ``(256, 1, C)`` table.
+    """Map uint8 values through ``(256,)``, ``(N, 256)``, ``(256, 1, C)``, or ``(N, 256, 1, C)`` tables.
 
     Without ``out``, allocate a writable result without writing input storage. A supplied output has the same shape,
     uint8 dtype, container and logical layout as the input and is returned by identity. Tensor output mutations
@@ -293,6 +405,8 @@ def apply_uint8_lut(
     """
     if isinstance(img, torch.Tensor):
         return _apply_tensor_uint8_lut(img, lut, out=cast("torch.Tensor | None", out), layout=layout)
+    if lut.ndim in (2, 4):
+        return _apply_batch_uint8_luts(img, lut, out=cast("NDArray[np.uint8] | None", out))
     if lut.ndim != 1:
         return _apply_per_channel_uint8_luts(img, lut, out=cast("NDArray[np.uint8] | None", out))
     if out is not None:
