@@ -36,8 +36,14 @@ def _cast_float_numpy(
     dtype: type[_FloatType] | np.dtype[_FloatType],
     *,
     out: NDArray[_FloatType] | None = None,
+    vector_field: bool = False,
 ) -> NDArray[_FloatType]:
-    """Preserve NumPy cast semantics and ownership in the measured native contiguous x86 region."""
+    """Cast between float16 and float32 storage, using NumKong in the measured native contiguous x86 region.
+
+    Images, masks and volumes are finite, so the NumKong route runs without a scan: it does not raise NumPy's
+    narrowing overflow, underflow or invalid warnings. ``vector_field=True`` is for ``remap`` fields, where NaN marks
+    an invalid vector and must keep NumPy's exact cast: a full-array finiteness scan routes non-finite data to NumPy.
+    """
     if (
         _NUMKONG_X86_CAST
         and image.size >= _NUMKONG_CAST_MIN_ELEMENTS
@@ -46,7 +52,7 @@ def _cast_float_numpy(
         and image.dtype != dtype
         and image.dtype in _FLOAT_DTYPES
         and dtype in _FLOAT_DTYPES
-        and _numkong_cast_preserves_numpy_errors(image)
+        and (not vector_field or _numkong_cast_preserves_numpy_errors(image))
     ):
         result = np.empty(image.shape, dtype=dtype) if out is None else out
         nk.astype(image, "float32" if dtype == np.float32 else "float16", out=result)

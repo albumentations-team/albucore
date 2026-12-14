@@ -15,7 +15,7 @@ import torch
 import torch.nn.functional as torch_f
 from numpy.typing import NDArray
 
-from albucore._float_cast import _cast_float_numpy, _half_is_finite
+from albucore._float_cast import _cast_float_numpy
 from albucore._types import ArrayT, TensorImageLayout
 from albucore.affine3d import warp_affine3d
 from albucore.filter3d import gaussian_blur3d
@@ -188,7 +188,8 @@ def rot90_volume(
     return torch.rot90(volume, k, dims=axes)
 
 
-# upstream: opencv/opencv#22283 (open; PR #30658 open): remove when a release ships #30658 (>4-channel borderValue).
+# upstream: opencv/opencv#22283 (open; PR #30658 open): when #30658 ships, remove only the `None` return for per-channel
+# values above 4; keep the normalization.
 def _border_value_for_cv2(
     value: object,
 ) -> float | tuple[float, ...] | None:
@@ -223,7 +224,8 @@ def _border_value_for_cv2(
     return None
 
 
-# upstream: opencv/opencv#22283 (open; PR #30658 open): remove when a release ships #30658 (>4-channel borderValue).
+# upstream: opencv/opencv#22283 (PR #30658 open): only its `None` result goes away with #30658; keep the
+# transparent-border short-circuit.
 def _border_value_for_chunks(value: object, border_mode: int) -> float | tuple[float, ...] | None:
     """Like ``_border_value_for_cv2``, but transparent borders never read the value, so they never split channels."""
     if value is None or border_mode == cv2.BORDER_TRANSPARENT:
@@ -231,7 +233,8 @@ def _border_value_for_chunks(value: object, border_mode: int) -> float | tuple[f
     return _border_value_for_cv2(value)
 
 
-# upstream: opencv/opencv#22283 (open; PR #30658 open): remove when a release ships #30658 (>4-channel borderValue).
+# upstream: opencv/opencv#22283 (open; PR #30658 open): remove the per-channel borderValue chunking when #30658 ships;
+# keep chunking above _MAX_OPENCV_CHANNELS.
 def _apply_in_chunks(
     img: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32],
     channel_values: np.ndarray,
@@ -278,7 +281,8 @@ def _apply_in_chunks(
     return cast("np.ndarray", result)
 
 
-# upstream: opencv/opencv#22283 (open; PR #30658 open): remove when a release ships #30658 (>4-channel borderValue).
+# upstream: opencv/opencv#22283 (open; PR #30658 open): remove the per-channel borderValue chunking when #30658 ships;
+# keep chunking above _MAX_OPENCV_CHANNELS.
 def _warp_affine_chunked(
     img: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32],
     m: np.ndarray,
@@ -1161,14 +1165,14 @@ def _remap_float16(
     if nearest_result is not None:
         return nearest_result
     wide_result = remap(
-        _cast_float_numpy(img, np.float32),
+        _cast_float_numpy(img, np.float32, vector_field=True),
         map_x,
         map_y,
         interpolation,
         border_mode,
         border_value,
     )
-    return _cast_float_numpy(wide_result, np.float16, out=cast("NDArray[np.float16] | None", dst))
+    return _cast_float_numpy(wide_result, np.float16, out=cast("NDArray[np.float16] | None", dst), vector_field=True)
 
 
 @overload
@@ -1547,14 +1551,15 @@ def resize(
         nearest_result = _resize_float16_nearest(img, dsize, fx, fy, interpolation)
         if nearest_result is not None:
             return nearest_result
-        # upstream: opencv/opencv#30216 (open; PR #30397 open): remove the float32 widening when a release ships CV_16F
-        # resize.
+        # upstream: opencv/opencv#30216 (open; PR #30397 open): remove the float32 widening when the minimum OpenCV in
+        # pyproject.toml ships CV_16F resize.
         result = resize(_cast_float_numpy(img, np.float32), dsize, fx, fy, interpolation)
         return _cast_float_numpy(result, np.float16)
 
     num_channels = get_num_channels(img)
     is_downscale = dsize[0] < img.shape[1] or dsize[1] < img.shape[0]
-    # upstream: opencv/opencv#31026 (PR merged 2026-11-27 on 5.x, unreleased after 5.1.0): confirm, then remove with it.
+    # upstream: opencv/opencv#31026 (PR merged 2026-11-27, unreleased after 5.1.0): triggers on any downscale; confirm
+    # integer factors work, then remove.
     if num_channels > MAX_OPENCV_WORKING_CHANNELS and interpolation == cv2.INTER_AREA and is_downscale:
         return maybe_process_in_chunks(cv2.resize, dsize=dsize, fx=fx, fy=fy, interpolation=interpolation)(img)
 
@@ -1721,10 +1726,7 @@ def _resize3d_numpy_linear_depth_one(volume: np.ndarray, size: tuple[int, int, i
     upper = min(lower + 1, depth - 1)
     right_weight = source_z - np.float32(lower)
 
-    source = volume
-    if volume.dtype == np.float16 and np.geterr()["invalid"] != "ignore" and not _half_is_finite(volume):
-        source = _cast_float_numpy(volume, np.float32)
-    working = _cast_float_numpy(source[lower : upper + 1], np.float32)
+    working = _cast_float_numpy(volume[lower : upper + 1], np.float32)
     result = np.multiply(working[:1], np.float32(1.0) - right_weight, order="C")
     result += working[-1:] * right_weight
     for axis in (1, 2):

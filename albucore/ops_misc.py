@@ -160,10 +160,11 @@ def _use_median_blur_tensor_planes(img: torch.Tensor, ksize: int) -> bool:
     return True
 
 
-# upstream: opencv/opencv#30217 (open; PR #30295 open): remove when a release ships CV_16F medianBlur.
 def _median_blur_tensor_planes(img: torch.Tensor, ksize: int) -> torch.Tensor:
     """Filter each channel plane of a contiguous Tensor without repacking."""
     if img.dtype == torch.float16:
+        # upstream: opencv/opencv#30217 (open; PR #30295 open): remove this float16 block when the minimum OpenCV ships
+        # CV_16F medianBlur.
         bits = img.numpy().view(np.uint16).reshape(-1, img.shape[-2], img.shape[-1])
         if bits.size and bits.max() <= _FLOAT16_INFINITY_BITS:
             filtered_bits = np.empty_like(bits)

@@ -116,62 +116,81 @@ def test_numkong_cast_binary16_rounding_boundaries(numkong_calls):
 
 
 @pytest.mark.parametrize("source_dtype,target_dtype", [(np.float16, np.float32), (np.float32, np.float16)])
-def test_numkong_cast_keeps_numpy_special_values(source_dtype, target_dtype, numkong_calls):
+def test_vector_field_cast_keeps_numpy_special_values(source_dtype, target_dtype, numkong_calls):
     source = np.resize(np.array([-np.inf, np.inf, np.nan, -0.0, 0.0], source_dtype), (128, 160, 1))
 
-    actual = convert_dtype(source, target_dtype)
+    actual = cast_mod._cast_float_numpy(source, target_dtype, vector_field=True)
 
     np.testing.assert_array_equal(actual, source.astype(target_dtype))
     np.testing.assert_array_equal(np.signbit(actual), np.signbit(source.astype(target_dtype)))
     assert not numkong_calls
 
 
+@pytest.mark.parametrize("out", [False, True])
+def test_finite_cast_skips_the_scan_and_the_numpy_error_policy(out, numkong_calls):
+    """Finite images skip the finiteness scan; overflow and underflow values keep NumPy's bits without warnings."""
+    source = np.ones((128, 160, 1), np.float32)
+    source.flat[0] = 65_520
+    source.flat[1] = -65_520
+    source.flat[2] = 1e-40
+    output = np.empty(source.shape, np.float16) if out else None
+    expected = source.astype(np.float16)
+
+    with np.errstate(all="raise"):
+        actual = cast_mod._cast_float_numpy(source, np.float16, out=output)
+
+    np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
+    assert len(numkong_calls) == 1
+
+
+def test_finite_cast_does_not_scan_the_input(numkong_calls, monkeypatch):
+    def unexpected_scan(image):
+        pytest.fail("A non-field cast must not scan the input.")
+
+    monkeypatch.setattr(cast_mod, "_numkong_cast_preserves_numpy_errors", unexpected_scan)
+    for dtype, target in [(np.float16, np.float32), (np.float32, np.float16)]:
+        convert_dtype(np.ones((128, 160, 1), dtype), target)
+
+    assert len(numkong_calls) == 2
+
+
 @pytest.mark.parametrize("kind", ["overflow", "underflow", "invalid"])
-def test_float_cast_preserves_numpy_raising_error_policy(kind, numkong_calls):
+@pytest.mark.parametrize("out", [False, True])
+def test_vector_field_cast_preserves_numpy_errors(kind, out, numkong_calls):
     source = np.ones((128, 160, 1), np.float32)
     source.flat[0] = {"overflow": 65_520, "underflow": 1e-40, "invalid": 1}[kind]
     if kind == "invalid":
         source.view(np.uint32).flat[0] = 0x7F800001
+    output = np.empty(source.shape, dtype=np.float16) if out else None
 
     with np.errstate(all="raise"):
         try:
             expected = source.astype(np.float16)
         except FloatingPointError:
             with pytest.raises(FloatingPointError):
-                convert_dtype(source, np.float16)
+                cast_mod._cast_float_numpy(source, np.float16, out=output, vector_field=True)
         else:
-            actual = convert_dtype(source, np.float16)
+            actual = cast_mod._cast_float_numpy(source, np.float16, out=output, vector_field=True)
             np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
     assert not numkong_calls
 
 
-def test_float_cast_preserves_numpy_overflow_warning(numkong_calls):
-    source = np.full((128, 160, 1), 65_520, np.float32)
-
-    with np.errstate(over="warn"), pytest.warns(RuntimeWarning, match="overflow"):
-        actual = convert_dtype(source, np.float16)
-
-    assert np.isposinf(actual).all()
-    assert not numkong_calls
-
-
 @pytest.mark.parametrize("position", [0, -1])
-def test_signaling_nan_warning_matches_numpy(position, numkong_calls):
-    source = np.ones((128, 160, 1), np.float32)
-    source.view(np.uint32).flat[position] = 0x7F800001
-    with warnings.catch_warnings(record=True) as expected_warnings, np.errstate(invalid="warn"):
-        warnings.simplefilter("always")
-        expected = source.astype(np.float16)
+@pytest.mark.parametrize("source_dtype,target_dtype", [(np.float16, np.float32), (np.float32, np.float16)])
+def test_vector_field_cast_keeps_nan_and_uses_numkong_when_finite(position, source_dtype, target_dtype, numkong_calls):
+    source = np.linspace(-2, 2, 128 * 160, dtype=np.float32).reshape(128, 160, 1).astype(source_dtype)
+    finite = cast_mod._cast_float_numpy(source, target_dtype, vector_field=True)
+    assert len(numkong_calls) == 1
+    np.testing.assert_array_equal(finite, source.astype(target_dtype))
 
-    with warnings.catch_warnings(record=True) as actual_warnings, np.errstate(invalid="warn"):
-        warnings.simplefilter("always")
-        actual = convert_dtype(source, np.float16)
+    source.flat[position] = np.nan
+    with np.errstate(all="ignore"):
+        expected = source.astype(target_dtype)
+    actual = cast_mod._cast_float_numpy(source, target_dtype, vector_field=True)
 
-    np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
-    assert [(w.category, str(w.message)) for w in actual_warnings] == [
-        (w.category, str(w.message)) for w in expected_warnings
-    ]
-    assert not numkong_calls
+    np.testing.assert_array_equal(np.isnan(actual), np.isnan(expected))
+    np.testing.assert_array_equal(actual, expected)
+    assert len(numkong_calls) == 1
 
 
 @pytest.mark.parametrize("dtype", [np.float16, np.float32])
@@ -267,26 +286,6 @@ def test_float_cast_writes_the_supplied_output(source_dtype, target_dtype, layou
         assert numkong_calls[-1][1] is output
     if layout == "slice":
         np.testing.assert_array_equal(backing[:, 1::2], np.full((128, 160, 1), 17, dtype=target_dtype))
-
-
-@pytest.mark.parametrize("kind", ["overflow", "underflow", "invalid"])
-def test_float_cast_output_preserves_numpy_errors(kind, numkong_calls):
-    source = np.ones((128, 160, 1), np.float32)
-    source.flat[0] = {"overflow": 65_520, "underflow": 1e-40, "invalid": 1}[kind]
-    if kind == "invalid":
-        source.view(np.uint32).flat[0] = 0x7F800001
-    output = np.empty(source.shape, dtype=np.float16)
-
-    with np.errstate(all="raise"):
-        try:
-            expected = source.astype(np.float16)
-        except FloatingPointError:
-            with pytest.raises(FloatingPointError):
-                cast_mod._cast_float_numpy(source, np.float16, out=output)
-        else:
-            actual = cast_mod._cast_float_numpy(source, np.float16, out=output)
-            np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
-    assert not numkong_calls
 
 
 @pytest.mark.parametrize(

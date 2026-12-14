@@ -31,6 +31,24 @@ _TENSOR_SHARED_LUT_DIRECT_SUPPORTED = _MACOS_ARM64 or _LINUX_X86_64
 _TENSOR_SHARED_LUT_MIN_ELEMENTS = 61_440 if _MACOS_ARM64 else 230_400 if _LINUX_X86_64 else sys.maxsize
 
 
+# upstream: ashvardanian/StringZilla#367 (closed; PR #368 merged 2026-12-05, unreleased after 5.3.2): remove when it
+# ships; stubs #354 (PR #355 closed, partial) too.
+def _translate(source: np.ndarray, lut: np.ndarray, out: np.ndarray | None = None) -> None:
+    """Map ``source`` through ``lut`` into ``out``, or in place when ``out`` is ``None``.
+
+    Remove this wrapper when StringZilla releases ``translate`` typed for buffers
+    (ashvardanian/StringZilla#354) and accepting row-strided buffers
+    (ashvardanian/StringZilla#367). Both issues are closed upstream but, as of 5.3.2, not released.
+    The ``memoryview`` and ``cast("Any")`` wrapping then goes away, and the strided fallbacks in this
+    module can be re-benchmarked against direct strided calls. Whether NumPy arrays can be passed
+    without ``memoryview`` was not verified.
+    """
+    if out is None:
+        sz.translate(memoryview(cast("Any", source)), memoryview(cast("Any", lut)), inplace=True)
+    else:
+        sz.translate(memoryview(cast("Any", source)), memoryview(cast("Any", lut)), out=memoryview(cast("Any", out)))
+
+
 def _cv2_lut_channel_last(img: NDArray[np.uint8], lut: np.ndarray, *, out: np.ndarray | None = None) -> np.ndarray:
     if out is not None and not out.flags.c_contiguous:
         np.copyto(out, _cv2_lut_channel_last(img, lut))
@@ -143,20 +161,8 @@ def _apply_batch_uint8_luts(
             return result
 
     if img.flags.c_contiguous and result.flags.c_contiguous and luts.flags.c_contiguous:
-        if img is result:
-            for index in range(img.shape[0]):
-                sz.translate(
-                    memoryview(cast("Any", result[index])),
-                    memoryview(cast("Any", luts[index])),
-                    inplace=True,
-                )
-        else:
-            for index in range(img.shape[0]):
-                sz.translate(
-                    memoryview(cast("Any", img[index])),
-                    memoryview(cast("Any", luts[index])),
-                    out=memoryview(cast("Any", result[index])),
-                )
+        for index in range(img.shape[0]):
+            _translate(img[index], luts[index], None if img is result else result[index])
         return result
 
     for index in range(img.shape[0]):
@@ -175,20 +181,8 @@ def _tensor_batch_shared_uint8_lut(
     source = img.numpy()
     destination = result_tensor.numpy()
     tables = np.ascontiguousarray(luts)
-    if out is img:
-        for index in range(source.shape[0]):
-            sz.translate(
-                memoryview(cast("Any", destination[index])),
-                memoryview(cast("Any", tables[index])),
-                inplace=True,
-            )
-    else:
-        for index in range(source.shape[0]):
-            sz.translate(
-                memoryview(cast("Any", source[index])),
-                memoryview(cast("Any", tables[index])),
-                out=memoryview(cast("Any", destination[index])),
-            )
+    for index in range(source.shape[0]):
+        _translate(source[index], tables[index], None if out is img else destination[index])
     return result_tensor
 
 
@@ -211,18 +205,7 @@ def _tensor_batch_planar_uint8_lut(
         src_item = source[batch_index]
         dst_item = destination[batch_index]
         for channel in range(channels):
-            if inplace:
-                sz.translate(
-                    memoryview(cast("Any", src_item[channel])),
-                    memoryview(cast("Any", tables[channel])),
-                    inplace=True,
-                )
-            else:
-                sz.translate(
-                    memoryview(cast("Any", src_item[channel])),
-                    memoryview(cast("Any", tables[channel])),
-                    out=memoryview(cast("Any", dst_item[channel])),
-                )
+            _translate(src_item[channel], tables[channel], None if inplace else dst_item[channel])
     return result_tensor
 
 
@@ -246,35 +229,13 @@ def _tensor_planar_uint8_lut(
     inplace = out is img
     if layout in ("CHW", "CDHW"):
         for channel in range(channels):
-            if inplace:
-                sz.translate(
-                    memoryview(cast("Any", source[channel])),
-                    memoryview(cast("Any", tables[channel])),
-                    inplace=True,
-                )
-            else:
-                sz.translate(
-                    memoryview(cast("Any", source[channel])),
-                    memoryview(cast("Any", tables[channel])),
-                    out=memoryview(cast("Any", destination[channel])),
-                )
+            _translate(source[channel], tables[channel], None if inplace else destination[channel])
     else:
         for batch_index in range(source.shape[0]):
             src_item = source[batch_index]
             dst_item = destination[batch_index]
             for channel in range(channels):
-                if inplace:
-                    sz.translate(
-                        memoryview(cast("Any", src_item[channel])),
-                        memoryview(cast("Any", tables[channel])),
-                        inplace=True,
-                    )
-                else:
-                    sz.translate(
-                        memoryview(cast("Any", src_item[channel])),
-                        memoryview(cast("Any", tables[channel])),
-                        out=memoryview(cast("Any", dst_item[channel])),
-                    )
+                _translate(src_item[channel], tables[channel], None if inplace else dst_item[channel])
     return result_tensor
 
 
@@ -287,19 +248,15 @@ def _tensor_shared_uint8_lut(img: torch.Tensor, lut: NDArray[np.uint8], *, out: 
         ):
             source = img.numpy()
             result = np.empty(img.shape, dtype=np.uint8)
-            sz.translate(
-                memoryview(cast("Any", source)),
-                memoryview(cast("Any", lut)),
-                out=memoryview(cast("Any", result)),
-            )
+            _translate(source, lut, result)
             return torch.from_numpy(result)
         result = np.array(img.numpy(), copy=True, order="C")
-        sz.translate(memoryview(cast("Any", result)), memoryview(cast("Any", lut)), inplace=True)
+        _translate(result, lut)
         return torch.from_numpy(result)
     if out is img:
         view = img.numpy()
         if view.flags.c_contiguous:
-            sz.translate(memoryview(cast("Any", view)), memoryview(cast("Any", lut)), inplace=True)
+            _translate(view, lut)
         else:
             apply_uint8_lut(view, lut, out=view)
         return img
@@ -311,28 +268,20 @@ def _tensor_shared_uint8_lut(img: torch.Tensor, lut: NDArray[np.uint8], *, out: 
         ):
             source = img.numpy()
             destination = out.numpy()
-            sz.translate(
-                memoryview(cast("Any", source)),
-                memoryview(cast("Any", lut)),
-                out=memoryview(cast("Any", destination)),
-            )
+            _translate(source, lut, destination)
             return out
         out.copy_(img)
         view = out.numpy()
-        sz.translate(memoryview(cast("Any", view)), memoryview(cast("Any", lut)), inplace=True)
+        _translate(view, lut)
     else:
         source = img.numpy()
         working = np.ascontiguousarray(source)
         if working is source:
             result = np.empty(source.shape, dtype=np.uint8)
-            sz.translate(
-                memoryview(cast("Any", source)),
-                memoryview(cast("Any", lut)),
-                out=memoryview(cast("Any", result)),
-            )
+            _translate(source, lut, result)
         else:
             result = working
-            sz.translate(memoryview(cast("Any", result)), memoryview(cast("Any", lut)), inplace=True)
+            _translate(result, lut)
         out.copy_(numpy_to_tensor_storage(result))
     return out
 
@@ -414,21 +363,13 @@ def apply_uint8_lut(
         if not numpy_out.flags.c_contiguous:
             return _strided_uint8_lut_out(img, lut, numpy_out)
         if img is not numpy_out and img.flags.c_contiguous:
-            sz.translate(
-                memoryview(cast("Any", img)),
-                memoryview(cast("Any", lut)),
-                out=memoryview(cast("Any", numpy_out)),
-            )
+            _translate(img, lut, numpy_out)
         else:
             if numpy_out is not img:
                 np.copyto(numpy_out, img)
-            sz.translate(memoryview(cast("Any", numpy_out)), memoryview(cast("Any", lut)), inplace=True)
+            _translate(numpy_out, lut)
         return numpy_out
     source = np.ascontiguousarray(img)
     result = np.empty(img.shape, dtype=np.uint8)
-    sz.translate(
-        memoryview(cast("Any", source)),
-        memoryview(cast("Any", lut)),
-        out=memoryview(cast("Any", result)),
-    )
+    _translate(source, lut, result)
     return result

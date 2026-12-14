@@ -205,8 +205,8 @@ def _tensor_owner(base: object) -> torch.Tensor | None:
     return None
 
 
-# upstream: opencv/opencv#30216 (PR #30397), #30366 (PR open), #30360 (PR open): drop each uint16 view per shipped
-# CV_16F kernel.
+# upstream: none; the uint16 views feed cv2.split, cv2.mixChannels and cv2.flip, which have no CV_16F Issue yet; #30216,
+# #30366 and #30360 do not remove them.
 def _opencv_storage(array: np.ndarray) -> np.ndarray:
     # OpenCV's integer kernels copy float16 bit patterns without converting their values.
     return array.view(np.uint16) if array.dtype == np.float16 else array
