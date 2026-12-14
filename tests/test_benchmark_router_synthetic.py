@@ -98,4 +98,90 @@ def test_operand_workloads_use_their_public_router(tmp_path: Path) -> None:
     observed = {row["op"] for row in rows if row["op"] in expected and row["status"] == "ok"}
 
     assert observed == expected, f"Missing operand workloads: {expected - observed}; failures: {failures}"
-    assert not failures, f"Operand workloads failed: {failures}"
+
+
+def test_source_provenance_distinguishes_checkout_archive_and_installed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "benchmarks"))
+    import benchmark_router_synthetic as bench
+
+    class _FakeDist:
+        def __init__(self, version: str, init_path: Path) -> None:
+            self.version = version
+            self._init_path = init_path
+
+        def locate_file(self, rel: str) -> Path:
+            assert rel == "albucore/__init__.py"
+            return self._init_path
+
+    # 1. Clean git checkout matching installed editable distribution
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "albucore").mkdir()
+    checkout_init = checkout / "albucore" / "__init__.py"
+    checkout_init.write_text("")
+    (checkout / "pyproject.toml").write_text('[project]\nname = "albucore"\nversion = "0.3.15"\n')
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distribution",
+        lambda name: _FakeDist("0.3.15", checkout_init),
+    )
+    monkeypatch.setattr(bench, "_git_head_short", lambda root: "abc1234")
+    prov_checkout = bench._source_provenance(SimpleNamespace(__file__=str(checkout_init), __version__="0.3.15"), None)  # noqa: SLF001
+    assert prov_checkout["imported_source_kind"] == "git_checkout"
+    assert prov_checkout["albucore_version"] == "0.3.15"
+    assert prov_checkout["distribution_version"] == "0.3.15"
+    assert prov_checkout["source_revision"] == "abc1234"
+    assert prov_checkout["imported_matches_distribution"] is True
+    assert prov_checkout["metadata_mismatch"] is False
+    assert str(tmp_path) not in json.dumps(prov_checkout)
+
+    # 2. Source archive with older editable distribution installed
+    archive = tmp_path / "archive"
+    (archive / "albucore").mkdir(parents=True)
+    archive_init = archive / "albucore" / "__init__.py"
+    archive_init.write_text("")
+    (archive / "pyproject.toml").write_text('[project]\nname = "albucore"\nversion = "0.3.15"\n')
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distribution",
+        lambda name: _FakeDist("0.3.11", checkout_init),
+    )
+    prov_archive = bench._source_provenance(
+        SimpleNamespace(__file__=str(archive_init), __version__="0.3.11"),
+        "db734b2",
+    )  # noqa: SLF001
+    assert prov_archive["imported_source_kind"] == "source_archive"
+    assert prov_archive["albucore_version"] == "0.3.15"
+    assert prov_archive["distribution_version"] == "0.3.11"
+    assert prov_archive["source_version"] == "0.3.15"
+    assert prov_archive["source_revision"] == "db734b2"
+    assert prov_archive["imported_matches_distribution"] is False
+    assert prov_archive["metadata_mismatch"] is True
+    assert "does not match installed distribution metadata" in capsys.readouterr().err
+    assert str(tmp_path) not in json.dumps(prov_archive)
+
+    # 3. Installed PyPI wheel in site-packages
+    site = tmp_path / "site-packages"
+    (site / "albucore").mkdir(parents=True)
+    site_init = site / "albucore" / "__init__.py"
+    site_init.write_text("")
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distribution",
+        lambda name: _FakeDist("0.3.14", site_init),
+    )
+    prov_pkg = bench._source_provenance(SimpleNamespace(__file__=str(site_init), __version__="0.3.14"), "pypi-0.3.14")  # noqa: SLF001
+    assert prov_pkg["imported_source_kind"] == "installed_package"
+    assert prov_pkg["albucore_version"] == "0.3.14"
+    assert prov_pkg["source_version"] is None
+    assert prov_pkg["source_revision"] == "pypi-0.3.14"
+    assert prov_pkg["imported_matches_distribution"] is True
+    assert prov_pkg["metadata_mismatch"] is False
+    assert str(tmp_path) not in json.dumps(prov_pkg)

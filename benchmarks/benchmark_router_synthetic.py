@@ -38,6 +38,7 @@ import json
 import platform
 import subprocess
 import sys
+import tomllib
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
@@ -124,6 +125,74 @@ def _numkong_isa_mode(
         "hw.optional.neon with sysctl. Rerun outside the sandbox; use --allow-restricted-isa only for diagnostic "
         "timings.",
     )
+
+
+def _pyproject_version(repo_root: Path) -> str | None:
+    pyproject_path = repo_root / "pyproject.toml"
+    if not pyproject_path.is_file():
+        return None
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    project = data.get("project")
+    if isinstance(project, dict) and isinstance(project.get("version"), str):
+        return project["version"]
+    return None
+
+
+def _source_provenance(alb: Any, benchmark_label: str | None) -> dict[str, Any]:
+    imported_file = Path(alb.__file__).resolve()
+    repo_root = imported_file.parent.parent
+    try:
+        imported_relpath = imported_file.relative_to(repo_root).as_posix()
+    except ValueError:
+        imported_relpath = imported_file.name
+
+    has_git = (repo_root / ".git").exists()
+    source_version = _pyproject_version(repo_root)
+    if has_git:
+        source_kind = "git_checkout"
+    elif source_version is not None:
+        source_kind = "source_archive"
+    else:
+        source_kind = "installed_package"
+
+    git_head = _git_head_short(repo_root) if has_git else "unknown"
+    source_revision = git_head if git_head != "unknown" else (benchmark_label or None)
+
+    try:
+        dist = importlib.metadata.distribution("albucore")
+        dist_ver: str | None = dist.version
+        dist_init = dist.locate_file("albucore/__init__.py")
+        imported_matches_dist = dist_init is not None and Path(str(dist_init)).resolve() == imported_file
+    except importlib.metadata.PackageNotFoundError:
+        dist_ver = None
+        imported_matches_dist = False
+
+    alb_ver = source_version or getattr(alb, "__version__", "unknown")
+    metadata_mismatch = bool(
+        (source_version is not None and dist_ver is not None and source_version != dist_ver)
+        or (dist_ver is not None and not imported_matches_dist),
+    )
+    if metadata_mismatch:
+        print(
+            f"Warning: imported albucore source ({source_kind}, version={alb_ver}) does not match "
+            f"installed distribution metadata (version={dist_ver}).",
+            file=sys.stderr,
+        )
+
+    return {
+        "albucore_version": alb_ver,
+        "distribution_version": dist_ver if dist_ver is not None else alb_ver,
+        "source_version": source_version,
+        "source_revision": source_revision,
+        "imported_source_kind": source_kind,
+        "imported_module_relpath": imported_relpath,
+        "imported_matches_distribution": imported_matches_dist,
+        "metadata_mismatch": metadata_mismatch,
+        "git_head_short": git_head,
+    }
 
 
 def _git_head_short(repo_root: Path) -> str:
@@ -893,13 +962,7 @@ def main() -> None:
     import albucore as alb  # noqa: PLC0415
 
     # Repo root of the albucore tree actually imported (main vs worktree).
-    repo_root = Path(alb.__file__).resolve().parent.parent
-
-    ver = getattr(alb, "__version__", "unknown")
-    try:
-        dist_ver = importlib.metadata.version("albucore")
-    except importlib.metadata.PackageNotFoundError:
-        dist_ver = ver
+    provenance = _source_provenance(alb, args.benchmark_label or None)
 
     rows: list[BenchRow] = []
     rng = np.random.default_rng(42)
@@ -1115,10 +1178,8 @@ def main() -> None:
                 rows.append(_pairwise_bench(alb, np.dtype(dtype), args.repeats, args.warmup))
 
     meta = {
-        "albucore_version": ver,
-        "distribution_version": dist_ver,
+        **provenance,
         "benchmark_label": args.benchmark_label or None,
-        "git_head_short": _git_head_short(repo_root),
         "skip_ops": sorted(skip_ops) if skip_ops else [],
         "python": sys.version.split()[0],
         "platform": platform.platform(),
