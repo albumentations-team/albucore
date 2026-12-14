@@ -1,4 +1,4 @@
-"""Paired guard and public FP16-to-FP32 conversion measurements."""
+"""Paired FP16-to-FP32 casts: unguarded image route against the guarded vector-field route."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import sys
 import time
 import tracemalloc
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,6 @@ import cv2
 import numkong as nk
 import numpy as np
 import torch
-from numpy.typing import NDArray
 
 repo_root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo_root))
@@ -42,8 +42,9 @@ from albucore import convert_dtype
 from benchmarks.timing import _check_resume_profile
 
 
-def _masked_guard(image: NDArray[np.float16]) -> bool:
-    return bool(np.max(image.view(np.uint16) & 0x7C00) != 0x7C00)
+def _cast(variant: str, image: np.ndarray, out: np.ndarray | None) -> np.ndarray:
+    """Baseline is the remap vector-field cast (finiteness scan); candidate is the image, mask and volume cast."""
+    return cast_router._cast_float_numpy(image, np.float32, out=out, vector_field=variant == "baseline")
 
 
 def _sample(call: Callable[[], object], count: int) -> float:
@@ -65,16 +66,11 @@ def _peak(call: Callable[[], object]) -> int:
 def _memory_worker(layer: str, variant: str) -> dict[str, object]:
     import resource
 
-    candidate = cast_router._numkong_cast_preserves_numpy_errors
-    cast_router._numkong_cast_preserves_numpy_errors = _masked_guard if variant == "baseline" else candidate
     image = np.full((2048, 2048, 3), 0.5, dtype=np.float16)
     image[::2] = -0.5
     destination = np.full(image.shape, 0, dtype=np.float32) if layer == "out" else None
     for _ in range(3):
-        if layer == "guard":
-            cast_router._numkong_cast_preserves_numpy_errors(image)
-        else:
-            convert_dtype(image, np.float32, out=destination)
+        _cast(variant, image, destination)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if platform.system() != "Darwin":
         peak *= 1024
@@ -150,7 +146,7 @@ def main() -> None:
     parser.add_argument("--minimum-count", type=int, default=1)
     parser.add_argument("--case-list", type=Path)
     parser.add_argument("--raw-unit-scale", action="store_true")
-    parser.add_argument("--memory-worker", choices=("guard", "allocate", "out"))
+    parser.add_argument("--memory-worker", choices=("allocate", "out"))
     parser.add_argument("--variant", choices=("baseline", "candidate"), default="candidate")
     args = parser.parse_args()
     cv2.setNumThreads(0)
@@ -173,7 +169,8 @@ def main() -> None:
     metadata = {
         "baseline_commit": "3c8769246c0f870145dbb8ba9416025940e92811",
         "benchmark_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "baseline": "FP16 exponent-mask guard from published 0.3.3; other public-router code shared",
+        "baseline": "vector_field=True: remap field cast with the finiteness scan",
+        "candidate": "vector_field=False: image, mask and volume cast without a scan",
         "candidate_source_sha256": hashlib.sha256(Path(cast_router.__file__).read_bytes()).hexdigest(),
         "core_source": albucore.__file__,
         "cpu": cpu,
@@ -204,76 +201,61 @@ def main() -> None:
         _check_resume_profile(previous["metadata"], metadata)
         rows = previous["rows"]
     completed = {row["case"] for row in rows}
-    candidate_guard = cast_router._numkong_cast_preserves_numpy_errors
-    guards = {"baseline": _masked_guard, "candidate": candidate_guard}
-    try:
-        for height, width in ((128, 160), (240, 320), (480, 640), (768, 1024)):
-            for channels in (1, 3, 9):
-                for pattern, limits in (("positive", (0.1, 0.9)), ("negative", (-0.9, -0.1)), ("mixed", (-2, 2))):
-                    image = (
-                        np.linspace(*limits, height * width * channels, dtype=np.float32)
-                        .reshape(height, width, channels)
-                        .astype(np.float16)
-                    )
-                    source_hash = hashlib.sha256(image.tobytes()).hexdigest()
-                    reference = image.astype(np.float32)
-                    for layer in ("guard", "allocate", "out"):
-                        case = f"{height}x{width}x{channels}/{pattern}/{layer}"
-                        if case in completed or (selected is not None and case not in selected):
-                            continue
-                        destination = np.empty(image.shape, dtype=np.float32) if layer == "out" else None
-                        calls: dict[str, Callable[[], object]] = {}
-                        peaks: dict[str, int] = {}
-                        for variant, guard in guards.items():
-                            cast_router._numkong_cast_preserves_numpy_errors = guard
-                            call = (
-                                (lambda guard=guard: guard(image))
-                                if layer == "guard"
-                                else (lambda: convert_dtype(image, np.float32, out=destination))
-                            )
-                            actual = call()
-                            if isinstance(actual, np.ndarray):
-                                np.testing.assert_array_equal(actual.view(np.uint32), reference.view(np.uint32))
-                            else:
-                                assert actual is True
-                            for _ in range(10):
-                                call()
-                            calls[variant] = call
-                            peaks[variant] = _peak(call)
-                        pilot: list[float] = []
-                        for variant in guards:
-                            cast_router._numkong_cast_preserves_numpy_errors = guards[variant]
-                            pilot.append(_sample(calls[variant], 10))
-                        count = max(args.minimum_count, min(100_000, math.ceil(25_000_000 / max(pilot))))
-                        samples: dict[str, list[float]] = {variant: [] for variant in guards}
-                        for repetition in range(args.samples):
-                            for variant in (
-                                ("baseline", "candidate") if repetition % 2 == 0 else ("candidate", "baseline")
-                            ):
-                                cast_router._numkong_cast_preserves_numpy_errors = guards[variant]
-                                samples[variant].append(_sample(calls[variant], count))
-                        medians = {variant: statistics.median(values) for variant, values in samples.items()}
-                        assert hashlib.sha256(image.tobytes()).hexdigest() == source_hash
-                        row = {
-                            "case": case,
-                            "shape": image.shape,
-                            "dtype": "float16",
-                            "calls_per_sample": count,
-                            "median_ns": medians,
-                            "samples_ns": samples,
-                            "candidate_over_baseline": medians["candidate"] / medians["baseline"],
-                            "traced_extra_peak_bytes": peaks,
-                            "output_buffer_bytes": 0 if destination is None else destination.nbytes,
-                            "bitwise_equal": True,
-                        }
-                        rows.append(row)
-                        args.output.parent.mkdir(parents=True, exist_ok=True)
-                        temporary = args.output.with_suffix(".tmp")
-                        temporary.write_text(json.dumps({"metadata": metadata, "rows": rows}, indent=2) + "\n")
-                        temporary.replace(args.output)
-                        print(case, round(row["candidate_over_baseline"], 4), flush=True)
-    finally:
-        cast_router._numkong_cast_preserves_numpy_errors = candidate_guard
+    variants = ("baseline", "candidate")
+    for height, width in ((128, 160), (240, 320), (480, 640), (768, 1024)):
+        for channels in (1, 3, 9):
+            for pattern, limits in (("positive", (0.1, 0.9)), ("negative", (-0.9, -0.1)), ("mixed", (-2, 2))):
+                image = (
+                    np.linspace(*limits, height * width * channels, dtype=np.float32)
+                    .reshape(height, width, channels)
+                    .astype(np.float16)
+                )
+                source_hash = hashlib.sha256(image.tobytes()).hexdigest()
+                reference = image.astype(np.float32)
+                for layer in ("allocate", "out"):
+                    case = f"{height}x{width}x{channels}/{pattern}/{layer}"
+                    if case in completed or (selected is not None and case not in selected):
+                        continue
+                    destination = np.empty(image.shape, dtype=np.float32) if layer == "out" else None
+                    calls: dict[str, Callable[[], object]] = {}
+                    peaks: dict[str, int] = {}
+                    for variant in variants:
+                        call = partial(_cast, variant, image, destination)
+                        np.testing.assert_array_equal(call().view(np.uint32), reference.view(np.uint32))
+                        for _ in range(10):
+                            call()
+                        calls[variant] = call
+                        peaks[variant] = _peak(call)
+                    pilot: list[float] = []
+                    for variant in variants:
+                        pilot.append(_sample(calls[variant], 10))
+                    count = max(args.minimum_count, min(100_000, math.ceil(25_000_000 / max(pilot))))
+                    samples: dict[str, list[float]] = {variant: [] for variant in variants}
+                    for repetition in range(args.samples):
+                        for variant in (
+                            ("baseline", "candidate") if repetition % 2 == 0 else ("candidate", "baseline")
+                        ):
+                            samples[variant].append(_sample(calls[variant], count))
+                    medians = {variant: statistics.median(values) for variant, values in samples.items()}
+                    assert hashlib.sha256(image.tobytes()).hexdigest() == source_hash
+                    row = {
+                        "case": case,
+                        "shape": image.shape,
+                        "dtype": "float16",
+                        "calls_per_sample": count,
+                        "median_ns": medians,
+                        "samples_ns": samples,
+                        "candidate_over_baseline": medians["candidate"] / medians["baseline"],
+                        "traced_extra_peak_bytes": peaks,
+                        "output_buffer_bytes": 0 if destination is None else destination.nbytes,
+                        "bitwise_equal": True,
+                    }
+                    rows.append(row)
+                    args.output.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = args.output.with_suffix(".tmp")
+                    temporary.write_text(json.dumps({"metadata": metadata, "rows": rows}, indent=2) + "\n")
+                    temporary.replace(args.output)
+                    print(case, round(row["candidate_over_baseline"], 4), flush=True)
 
 
 if __name__ == "__main__":
