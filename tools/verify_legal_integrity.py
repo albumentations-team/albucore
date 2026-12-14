@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -259,6 +259,62 @@ def collect_source_errors(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+_STREAM_CHUNK_BYTES = 65_536
+
+
+def _is_retained_artifact_member(name: str, *, is_wheel: bool) -> bool:
+    member_path = PurePosixPath(name)
+    if member_path.name == "LICENSE":
+        return True
+    if is_wheel:
+        return member_path.name == "METADATA" and member_path.parent.name.endswith(".dist-info")
+    return member_path.name == "PKG-INFO" and len(member_path.parts) == 2
+
+
+def _inspect_zip_members(artifact: Path, *, is_wheel: bool) -> tuple[list[str], dict[str, bytes]]:
+    member_names: list[str] = []
+    retained: dict[str, bytes] = {}
+    with zipfile.ZipFile(artifact) as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            member_names.append(info.filename)
+            if _is_retained_artifact_member(info.filename, is_wheel=is_wheel):
+                retained[info.filename] = archive.read(info)
+            else:
+                with archive.open(info) as stream:
+                    while stream.read(_STREAM_CHUNK_BYTES):
+                        pass
+    return member_names, retained
+
+
+def _inspect_tar_members(artifact: Path, *, is_wheel: bool) -> tuple[list[str], dict[str, bytes]]:
+    member_names: list[str] = []
+    retained: dict[str, bytes] = {}
+    with tarfile.open(artifact, "r:*") as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            member_names.append(member.name)
+            extracted = archive.extractfile(member)
+            if extracted is not None:
+                if _is_retained_artifact_member(member.name, is_wheel=is_wheel):
+                    retained[member.name] = extracted.read()
+                else:
+                    while extracted.read(_STREAM_CHUNK_BYTES):
+                        pass
+    return member_names, retained
+
+
+def _inspect_artifact_members(artifact: Path) -> tuple[list[str], dict[str, bytes]]:
+    is_wheel = artifact.suffix == ".whl"
+    if zipfile.is_zipfile(artifact):
+        return _inspect_zip_members(artifact, is_wheel=is_wheel)
+    if tarfile.is_tarfile(artifact):
+        return _inspect_tar_members(artifact, is_wheel=is_wheel)
+    raise ValueError(f"unsupported distribution artifact: {artifact}")
+
+
 def _zip_members(artifact: Path) -> dict[str, bytes]:
     with zipfile.ZipFile(artifact) as archive:
         return {name: archive.read(name) for name in archive.namelist() if not name.endswith("/")}
@@ -303,10 +359,10 @@ def _metadata_errors(artifact: Path, metadata: bytes, label: str) -> list[str]:
     return errors
 
 
-def _wheel_metadata_errors(artifact: Path, members: Mapping[str, bytes]) -> list[str]:
+def _wheel_metadata_errors(artifact: Path, member_names: Sequence[str], members: Mapping[str, bytes]) -> list[str]:
     metadata_members = [
         name
-        for name in members
+        for name in member_names
         if PurePosixPath(name).name == "METADATA" and PurePosixPath(name).parent.name.endswith(".dist-info")
     ]
     if len(metadata_members) != 1:
@@ -314,9 +370,9 @@ def _wheel_metadata_errors(artifact: Path, members: Mapping[str, bytes]) -> list
     return _metadata_errors(artifact, members[metadata_members[0]], "wheel METADATA")
 
 
-def _sdist_metadata_errors(artifact: Path, members: Mapping[str, bytes]) -> list[str]:
+def _sdist_metadata_errors(artifact: Path, member_names: Sequence[str], members: Mapping[str, bytes]) -> list[str]:
     metadata_members = [
-        name for name in members if PurePosixPath(name).name == "PKG-INFO" and len(PurePosixPath(name).parts) == 2
+        name for name in member_names if PurePosixPath(name).name == "PKG-INFO" and len(PurePosixPath(name).parts) == 2
     ]
     if len(metadata_members) != 1:
         return [f"{artifact.name}: expected exactly one root sdist PKG-INFO file, found {len(metadata_members)}"]
@@ -332,9 +388,9 @@ def _contains_contiguous_parts(path: PurePosixPath, expected_parts: tuple[str, .
     )
 
 
-def _forbidden_artifact_errors(artifact: Path, members: Mapping[str, bytes]) -> list[str]:
+def _forbidden_artifact_errors(artifact: Path, member_names: Sequence[str]) -> list[str]:
     errors: list[str] = []
-    for member_name in members:
+    for member_name in member_names:
         member_path = PurePosixPath(member_name)
         if member_path.name == "CLA.md" or _contains_contiguous_parts(member_path, ("legal", "cla")):
             errors.append(f"{artifact.name}: inbound CLA material leaked into artifact as {member_name}")
@@ -349,19 +405,19 @@ def _forbidden_artifact_errors(artifact: Path, members: Mapping[str, bytes]) -> 
 
 def collect_artifact_errors(artifact: Path, expected_license: bytes) -> list[str]:
     """Collect package metadata, license-content, and inbound-material errors."""
-    members = read_artifact_members(artifact)
+    member_names, members = _inspect_artifact_members(artifact)
     if artifact.suffix == ".whl":
-        errors = _wheel_metadata_errors(artifact, members)
+        errors = _wheel_metadata_errors(artifact, member_names, members)
     else:
-        errors = _sdist_metadata_errors(artifact, members)
+        errors = _sdist_metadata_errors(artifact, member_names, members)
 
-    license_members = [name for name in members if PurePosixPath(name).name == "LICENSE"]
+    license_members = [name for name in member_names if PurePosixPath(name).name == "LICENSE"]
     if len(license_members) != 1:
         errors.append(f"{artifact.name}: expected exactly one LICENSE file, found {len(license_members)}")
     elif members[license_members[0]] != expected_license:
         errors.append(f"{artifact.name}: LICENSE is not byte-identical to the source file")
 
-    errors.extend(_forbidden_artifact_errors(artifact, members))
+    errors.extend(_forbidden_artifact_errors(artifact, member_names))
     return errors
 
 
