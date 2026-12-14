@@ -22,6 +22,7 @@ __all__ = [
     "tensor_to_numpy_storage",
 ]
 
+# upstream: pytorch/pytorch#209550 (open): when closed, re-measure the _MIN_*_SPLIT_PIXELS thresholds.
 _MIN_SPLIT_PIXELS = 8192
 _MIN_ORIENTED_SPLIT_PIXELS = 32768
 _MIN_UINT8_DENSE_SPLIT_PIXELS = 6144
@@ -204,6 +205,8 @@ def _tensor_owner(base: object) -> torch.Tensor | None:
     return None
 
 
+# upstream: none; the uint16 views feed cv2.split, cv2.mixChannels and cv2.flip, which have no CV_16F Issue yet; #30216,
+# #30366 and #30360 do not remove them.
 def _opencv_storage(array: np.ndarray) -> np.ndarray:
     # OpenCV's integer kernels copy float16 bit patterns without converting their values.
     return array.view(np.uint16) if array.dtype == np.float16 else array

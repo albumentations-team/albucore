@@ -117,6 +117,8 @@ def _opencv_elementwise_view(array: np.ndarray) -> np.ndarray:
     return array.reshape(-1) if array.shape[-1] > _MAX_OPENCV_CHANNELS else array
 
 
+# upstream: opencv/opencv#22283 (PR #30658) and #26962 (PR #30652): warp/remap callers go when both ship.
+# Resize, filter, median callers and this public export differ (docs/upstream-tracking.md).
 def maybe_process_in_chunks(
     process_fn: Callable[Concatenate[np.ndarray, P], np.ndarray],
     *args: P.args,

@@ -32,6 +32,7 @@ def _blend_numkong(
         nk.blend(first, second, alpha=weight1, beta=weight2, out=out.reshape(-1))
         return out
     blended = nk.blend(first, second, alpha=weight1, beta=weight2)
+    # upstream: ashvardanian/NumKong#432 (open; draft PR #433): remove the guard and cast when a release ships #433.
     if blended is None:
         raise RuntimeError("nk.blend returned None")
     result = np.asarray(blended, dtype=img1.dtype).reshape(img1.shape)

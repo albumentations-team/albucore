@@ -41,13 +41,16 @@ _MOMENTS_RELATIVE_VARIANCE_FLOOR = 1e-4
 # this floor keeps a 1000x margin and leaves images whose std is at least 0.01% of the mean on the one-pass path.
 _FLOAT32_MOMENTS_CANCELLATION_FLOOR = 1e-8
 # Host NEON-half NumKong moments reported a 1.68e-4 relative variance for constant 0.575 inputs.
+# upstream: ashvardanian/NumKong#426 (open; PR #428 open): remove the floor when a release ships float64 accumulation
+# for float16 moments.
 _NUMKONG_MOMENTS_RELATIVE_VARIANCE_FLOOR = 1e-2
 _NUMKONG_FLOAT16_HWC_STATS_MIN_ELEMENTS = 20_480
 _FLOAT16_PER_CHANNEL_TORCH_MIN_ELEMENTS = 20_480
 _FLOAT16_TENSOR_MEAN_MIN_ELEMENTS = 40_960
 _FLOAT16_TENSOR_REDUCE_SUM_MIN_ELEMENTS = 256
 _FLOAT16_GLOBAL_NUMPY_REDUCE_SUM_MIN_ELEMENTS = 20_480
-# OpenCV #25019 tracks CV_16F meanStdDev accuracy; revisit this cap when that issue is resolved.
+# upstream: opencv/opencv#30964 (open): PR #30965 rejected for performance, new approach pending; revisit this cap when
+# fixed.
 _FLOAT16_OPENCV_STATS_MAX_CHANNELS = min(get_opencv_max_channels(), MAX_OPENCV_WORKING_CHANNELS)
 _FLOAT16_GLOBAL_MEAN_OPENCV_MIN_ELEMENTS = 4_096
 _FLOAT16_GLOBAL_TENSOR_MOMENTS_MIN_ELEMENTS = 20_480
@@ -300,6 +303,8 @@ def _reduce_sum_float16_tensor(
     return torch.sum(arr, dim=axes, dtype=torch.float64, keepdim=keepdims)
 
 
+# upstream: ashvardanian/NumKong#311 (closed 2026-12-09, unreleased after 7.8.7): after the next release, re-benchmark
+# an axis-aware call against this per-plane loop and delete the loser.
 def _uint8_tensor_channel_sums(
     arr: torch.Tensor,
     axis: AxisSpec,
@@ -610,6 +615,8 @@ def _mean_std_per_channel_float32(arr: NDArray[np.float32], eps: float) -> tuple
     return means, stds
 
 
+# upstream: ashvardanian/NumKong#311 (closed 2026-12-09, unreleased after 7.8.7): after the next release, re-benchmark
+# axis-aware moments against this per-channel loop; also #426 (open) for float16 accumulation.
 def _mean_std_per_channel_numkong(
     arr: NDArray[np.uint8] | NDArray[np.float16] | NDArray[np.float32],
     eps: float,

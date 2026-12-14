@@ -31,6 +31,8 @@ _TENSOR_SHARED_LUT_DIRECT_SUPPORTED = _MACOS_ARM64 or _LINUX_X86_64
 _TENSOR_SHARED_LUT_MIN_ELEMENTS = 61_440 if _MACOS_ARM64 else 230_400 if _LINUX_X86_64 else sys.maxsize
 
 
+# upstream: ashvardanian/StringZilla#367 (closed; PR #368 merged 2026-12-05, unreleased after 5.3.2): remove when it
+# ships; stubs #354 (PR #355 closed, partial) too.
 def _translate(source: np.ndarray, lut: np.ndarray, out: np.ndarray | None = None) -> None:
     """Map ``source`` through ``lut`` into ``out``, or in place when ``out`` is ``None``.
 

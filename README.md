@@ -209,6 +209,7 @@ See [docs/performance-optimization.md](docs/performance-optimization.md) for the
 - [docs/torch-performance-optimization.md](docs/torch-performance-optimization.md) - Eager CPU PyTorch routing and benchmark guidance
 - [docs/numkong-performance.md](docs/numkong-performance.md) - Current NumKong routes and benchmark decisions
 - [docs/public-api.md](docs/public-api.md) - Public operations and their owning modules
+- [docs/upstream-tracking.md](docs/upstream-tracking.md) - Workarounds for OpenCV, NumKong, StringZilla and PyTorch gaps, with the upstream fix that removes each
 - [benchmarks/README.md](benchmarks/README.md) - Python micro-benchmarks (`uv run python benchmarks/…`)
 
 ## License
