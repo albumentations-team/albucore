@@ -52,7 +52,7 @@ def hflip(
     """
     if isinstance(img, torch.Tensor):
         if img.dtype == torch.float16 and img.is_contiguous():
-            # upstream: pytorch/pytorch (no Issue yet): pending measurement of float16 flip; remove if native ties.
+            # upstream: pytorch/pytorch#209551 (open): remove when native float16 flip ties int16.
             return torch.flip(img.view(torch.int16), dims=(-1,)).view(torch.float16)
         return torch.flip(img, dims=(-1,))
     return img[..., ::-1, :]

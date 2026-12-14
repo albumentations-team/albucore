@@ -15,7 +15,7 @@ _BORDERS = {
     cv2.BORDER_CONSTANT: "zeros",
     cv2.BORDER_REPLICATE: "border",
 }
-# upstream: pytorch/pytorch (no Issue yet): pending measurement; remove the probe once every supported torch has out=.
+# upstream: none; grid_sampler_3d.out exists in the minimum torch, so delete this probe (Albucore cleanup).
 _GRID_SAMPLER_3D_OUT_SUPPORTED = hasattr(torch.ops.aten.grid_sampler_3d, "out")
 
 

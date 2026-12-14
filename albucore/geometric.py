@@ -110,7 +110,7 @@ def flip_volume(
         return np.flip(volume, axis=axes)
     if volume.dtype == torch.float16 and volume.is_contiguous():
         dims = (axes,) if isinstance(axes, int) else axes
-        # upstream: pytorch/pytorch (no Issue yet): pending measurement of float16 flip; remove if native ties.
+        # upstream: pytorch/pytorch#209551 (open): remove when native float16 flip ties int16.
         return torch.flip(volume.view(torch.int16), dims=dims).view(torch.float16)
     return torch.flip(volume, dims=(axes,) if isinstance(axes, int) else axes)
 
@@ -183,7 +183,7 @@ def rot90_volume(
     if isinstance(volume, np.ndarray):
         return np.rot90(volume, k, axes=axes)
     if volume.dtype == torch.float16 and volume.is_contiguous():
-        # upstream: pytorch/pytorch (no Issue yet): pending measurement of float16 rot90; remove if native ties.
+        # upstream: pytorch/pytorch#209551 (open): remove when native float16 flip, which rot90 reduces to, ties int16.
         return torch.rot90(volume.view(torch.int16), k, dims=axes).view(torch.float16)
     return torch.rot90(volume, k, dims=axes)
 
@@ -1776,7 +1776,7 @@ def _resize3d_numpy_per_slice(
     return result
 
 
-# upstream: pytorch/pytorch (no Issue yet): pending measurement of antialiased trilinear interpolate.
+# upstream: pytorch/pytorch#191896 (open): remove the antialias exclusion when 5D trilinear supports antialias.
 def _can_resize3d_numpy_torch(volume: np.ndarray, interpolation: int, antialias: bool) -> bool:
     """Check that a NumPy volume can share CPU storage with Torch without an input repair copy."""
     return (

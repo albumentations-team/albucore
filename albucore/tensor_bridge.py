@@ -22,7 +22,7 @@ __all__ = [
     "tensor_to_numpy_storage",
 ]
 
-# upstream: pytorch/pytorch (no Issue yet): pending measurement of small-channel HWC to CHW copy.
+# upstream: pytorch/pytorch#209550 (open): when closed, re-measure the _MIN_*_SPLIT_PIXELS thresholds.
 _MIN_SPLIT_PIXELS = 8192
 _MIN_ORIENTED_SPLIT_PIXELS = 32768
 _MIN_UINT8_DENSE_SPLIT_PIXELS = 6144
