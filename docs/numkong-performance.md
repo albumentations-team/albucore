@@ -305,8 +305,10 @@ retain NumPy's order-K cast. Finite inputs (images, masks, volumes) are cast wit
 and invalid warnings are not raised. The `remap` vector-field casts (`vector_field=True`) keep a scan that routes NaN
 and other non-finite data to NumPy; checking half finiteness through integer exponent bits avoids the slow x86 half ufunc.
 Removing the scan from the other routes measured 1.0–1.45× faster on a NumKong route forced on M4 Max (one thread,
-128×160–768×1024×3, baseline `main` before 4acff9d; per-case medians in the description of PR #421); an x86
-re-measurement is pending.
+128×160–768×1024×3, baseline `main` before 4acff9d; per-case medians in the description of PR #421). On x86
+(GCP n2-standard-4, Xeon 2.80 GHz, NumKong `skylake` enabled, one thread, Python 3.11, FP16→FP32, 12 shapes from
+128×160×1 to 768×1024×9, 3 value patterns, allocating and `out` calls) the unscanned cast was 1.20–2.66× faster than the scanned `vector_field=True` cast
+(median 1.6×) with bitwise-equal output; per-case medians in the description of the PR that added this sentence.
 
 On macOS ARM, contiguous Tensor casts from 61,440 elements use a NumPy view, one allocating cast, and zero-copy
 Tensor wrapping. Same-dtype calls retain identity. Tensor casts retain Torch's floating-error policy.
