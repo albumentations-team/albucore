@@ -10,7 +10,6 @@ import torch
 import torch.nn.functional as torch_f
 
 from albucore.sampling3d import (
-    _GRID_SAMPLER_3D_OUT_SUPPORTED,
     _normalize_border_value,
     _sample3d_torch_cpu,
     _sample3d_torch_cpu_batch,
@@ -122,7 +121,6 @@ def _remap3d_torch_cpu_batch(
         )
         use_preallocated_output = (
             _LINUX_X86_64
-            and _GRID_SAMPLER_3D_OUT_SUPPORTED
             and volumes.dtype == torch.float32
             and volumes.is_contiguous()
             and output_elements >= _PREALLOCATED_BATCH_MIN_OUTPUT_ELEMENTS

@@ -15,7 +15,6 @@ _BORDERS = {
     cv2.BORDER_CONSTANT: "zeros",
     cv2.BORDER_REPLICATE: "border",
 }
-_GRID_SAMPLER_3D_OUT_SUPPORTED = hasattr(torch.ops.aten.grid_sampler_3d, "out")
 
 
 def _normalize_border_value(
