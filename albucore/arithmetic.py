@@ -113,6 +113,7 @@ def _scale_numkong(
         nk.scale(flat, alpha=float(factor), beta=float(value), out=out.reshape(-1))
         return out
     result = nk.scale(flat, alpha=float(factor), beta=float(value))
+    # upstream: ashvardanian/NumKong#432 (open; draft PR #433): remove the guard and cast when a release ships #433.
     if result is None:
         raise RuntimeError("nk.scale returned None")
     return cast("ImageArrayT", np.asarray(result, dtype=img.dtype).reshape(img.shape))
@@ -247,6 +248,7 @@ def _opencv_float16_c9_multiply_vector(
             return None
     if out is not None and not out.flags.c_contiguous:
         return None
+    # upstream: opencv/opencv#30969 (open; PR #30970 open): remove the broadcast when a release ships #30970.
     controls = controls.reshape(1, 1, 9)
     if not _MACOS_ARM64 or (out is not None and np.shares_memory(img, out)):
         controls = np.broadcast_to(controls, img.shape)
@@ -278,6 +280,7 @@ def _numkong_float16_c9_add_channels(
         nk.add(img, control_image, out=out)
         return out
     result = nk.add(img, control_image)
+    # upstream: ashvardanian/NumKong#432 (open; draft PR #433): remove the guard and cast when a release ships #433.
     if result is None:
         raise RuntimeError("nk.add returned None")
     return cast("NDArray[np.float16]", np.asarray(result).reshape(img.shape))
@@ -305,6 +308,7 @@ def _numkong_float16_scale(
             nk.scale(flat, alpha=scalar, out=out.reshape(-1))
         return out
     result = nk.scale(flat, alpha=1.0, beta=scalar) if operation == "add" else nk.scale(flat, alpha=scalar)
+    # upstream: ashvardanian/NumKong#432 (open; draft PR #433): remove the guard and cast when a release ships #433.
     if result is None:
         raise RuntimeError("nk.scale returned None")
     return cast("NDArray[np.float16]", np.asarray(result).reshape(img.shape))
@@ -954,6 +958,7 @@ def _add_field(
         destination_f16 = cast("NDArray[np.float16] | None", out)
         if destination_f16 is None:
             numkong_result = nk.add(img, value)
+            # upstream: ashvardanian/NumKong#432 (open; draft PR #433): remove the guard and cast when #433 ships.
             if numkong_result is None:
                 raise RuntimeError("nk.add returned None")
             numkong_output = cast("NDArray[np.float16]", np.asarray(numkong_result).reshape(img.shape))

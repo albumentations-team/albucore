@@ -1,0 +1,64 @@
+# Upstream tracking
+
+Code that exists only because OpenCV, NumKong, StringZilla or PyTorch lacks a feature or gets something wrong. Each row names the upstream Issue/PR and the condition under which the glue is deleted. The same fact sits in a `# upstream: <owner/repo>#<n> (<state>): <remove when ...>` comment at the glue site; grep `upstream:` to list them.
+
+Audited 2026-12-14 against OpenCV 5.1.0 (2026-11-06), NumKong 7.8.7 (2026-10-31), StringZilla 5.3.2 (2026-10-25) and PyTorch 2.15.0 (2026-10-28). "Unreleased on main" means the fix is merged or closed upstream but not in the latest release. When a release ships a fix: delete the glue and its tests, remove the row and the comment, and raise the minimum version only if the glue was the sole reason to support the old one.
+
+## OpenCV
+
+| Glue | Upstream | What upstream must ship | Remove when |
+| --- | --- | --- | --- |
+| `utils.maybe_process_in_chunks`, `geometric._border_value_for_cv2`, `_border_value_for_chunks`, `_apply_in_chunks`, `_warp_affine_chunked` | [#22283](https://github.com/opencv/opencv/issues/22283) open, [PR #30658](https://github.com/opencv/opencv/pull/30658) open | Per-channel `borderValue` above 4 channels in warps | First release after 5.1.0 that contains #30658 |
+| `geometric._INTERP_NEEDS_CHUNK`, `_REMAP_INTERP_NEEDS_CHUNK`, chunked resize/remap | [#26962](https://github.com/opencv/opencv/issues/26962) open, [PR #30652](https://github.com/opencv/opencv/pull/30652) open | Cubic and Lanczos warps above 4 channels | First release after 5.1.0 that contains #30652. The `INTER_LINEAR_EXACT` entry stays: [#26961](https://github.com/opencv/opencv/issues/26961) closed with [PR #31456](https://github.com/opencv/opencv/pull/31456), which documents that warps do not support `_EXACT` flags |
+| `geometric._warp_nearest_view_dtype`, `_warp_nearest_kernel` (ARM uint16 widening) | [#30459](https://github.com/opencv/opencv/issues/30459) open, [PR #30470](https://github.com/opencv/opencv/pull/30470) open (other contributor) | One pixel-selection rule for `INTER_NEAREST` across types and channel counts | First release after 5.1.0 that contains #30470 |
+| `cv2.ipp.setUseIPP(False)` toggle in `geometric._warp_nearest_kernel` | [#30966](https://github.com/opencv/opencv/issues/30966) closed, [PR #30967](https://github.com/opencv/opencv/pull/30967) merged 2026-11-20 on 5.x | IPP nearest tie rounding of CV_32FC1 perspective | Unreleased on main: first release after 5.1.0 that contains #30967 |
+| `geometric.resize` float16 widening and `_resize_float16_nearest`, `tensor_bridge._opencv_storage` (uint16 views) | [#30216](https://github.com/opencv/opencv/issues/30216) open, no PR | CV_16F `resize` | First release that contains CV_16F `resize` |
+| `tensor_bridge._opencv_storage` (uint16 views for filters) | [#30362](https://github.com/opencv/opencv/issues/30362) open, [PR #30366](https://github.com/opencv/opencv/pull/30366) open | CV_16F linear filters | First release that contains #30366 |
+| `filtering._morphology_float16_nonnegative`, `tensor_bridge._opencv_storage` | [#30359](https://github.com/opencv/opencv/issues/30359) open, [PR #30360](https://github.com/opencv/opencv/pull/30360) open | CV_16F erode and dilate | First release that contains #30360 |
+| `ops_misc._median_blur_float16_single_channel_5`, `_median_blur_float16_nonnegative`, `_median_blur_tensor_planes` | [#30217](https://github.com/opencv/opencv/issues/30217) open, no PR | CV_16F `medianBlur` | First release that contains CV_16F `medianBlur` |
+| `stats._FLOAT16_OPENCV_STATS_MAX_CHANNELS` and the float16 `meanStdDev` routes | [#30964](https://github.com/opencv/opencv/issues/30964) open, no PR | Zero deviation for constant CV_16F images | First release that fixes #30964; then re-measure the float16 statistics routes |
+| `arithmetic._opencv_float16_c9_multiply_vector` (broadcast of per-channel controls) | [#30969](https://github.com/opencv/opencv/issues/30969) open, [PR #30970](https://github.com/opencv/opencv/pull/30970) open | Vectorized compact per-channel broadcasts | First release that contains #30970 |
+| `convert._convert_float_to_uint8` float32 widening for `abs(scale) > 65504` | [#31625](https://github.com/opencv/opencv/issues/31625) open, [draft PR #31628](https://github.com/opencv/opencv/pull/31628) | Scalars beyond the CV_16F range stay out of half-precision ops | First release that contains #31628 |
+| `geometric.resize` per-channel-count routes (`_resize_numpy`, uint8 linear above 4 channels) | [#31627](https://github.com/opencv/opencv/issues/31627) open, PR in progress | uint8 `INTER_LINEAR` upscale accuracy for 1 and 4 channels with `cv2.setNumThreads(0)` | First release that contains the fix; then re-measure the routes |
+
+## NumKong
+
+| Glue | Upstream | What upstream must ship | Remove when |
+| --- | --- | --- | --- |
+| `stats._mean_std_per_channel_numkong` per-channel loop, `stats._uint8_tensor_channel_sums` per-plane loop | [#311](https://github.com/ashvardanian/NumKong/issues/311) closed 2026-12-09 | Axis-aware `moments` and `minmax` | Unreleased on main: first release after 7.8.7 that contains it, then re-benchmark the axis call against the loops and delete the loser |
+| `convert._quantize_uint8_numkong` | [#315](https://github.com/ashvardanian/NumKong/issues/315) open | Fused mixed-dtype broadcast affine | First release that ships it and beats the current route |
+| Strided float casts in `_float_cast.py` | [#404](https://github.com/ashvardanian/NumKong/issues/404) open, [PR #405](https://github.com/ashvardanian/NumKong/pull/405) open | Accelerated strided FP16/FP32 casts | First release that contains #405. Comment comes from the `_float_cast.py` PR |
+| Truncating casts (`astype` float to integer) | [#377](https://github.com/ashvardanian/NumKong/issues/377) open | Truncation mode for `nk.astype` | First release that ships it. Comment comes from the `_float_cast.py` PR |
+| `stats._NUMKONG_MOMENTS_RELATIVE_VARIANCE_FLOOR` and the float16 moments fallbacks | [#426](https://github.com/ashvardanian/NumKong/issues/426) open | Opt-in float64 accumulation for float16 moments | First release that ships it |
+| `raise RuntimeError("nk.* returned None")` guards and the `cast` beside them in `arithmetic.py` (4 sites) and `weighted.py` | [#432](https://github.com/ashvardanian/NumKong/issues/432) open, [draft PR #433](https://github.com/ashvardanian/NumKong/pull/433) | Element-wise stubs return `Tensor` without `out` | First release that contains #433 |
+
+## StringZilla
+
+| Glue | Upstream | What upstream must ship | Remove when |
+| --- | --- | --- | --- |
+| `lut.py` memoryview wrapping | [#367](https://github.com/ashvardanian/StringZilla/issues/367) closed 2026-12-12, [#354](https://github.com/ashvardanian/StringZilla/issues/354) closed 2026-11-14 | Row-strided translate into caller-owned output; Python stubs for buffer translation | Unreleased on main: first release after 5.3.2 that contains both. Comment comes from the `lut.py` PR |
+| Per-channel loops and `cv2.LUT` float routes in `lut.py`, `_apply_float_lut` | [#302](https://github.com/ashvardanian/StringZilla/issues/302) open | Writable LUT outputs, float32 tables, interleaved per-channel lookup | First release that ships it and beats the current routes. Comment comes from the `lut.py` PR |
+
+## PyTorch
+
+No Issue is filed. These are candidates; each needs a measurement before an Issue.
+
+| Glue | Candidate | Remove when |
+| --- | --- | --- |
+| `tensor_bridge._MIN_SPLIT_PIXELS` family, `cv2.split` routes | HWC to CHW copy is slow for small channel counts | Pending measurement |
+| `geometric.flip_volume`, `rot90_volume`, `ops_misc.hflip` (float16 through int16 views) | Native float16 `flip` and `rot90` are slower than int16 | Pending measurement |
+| `geometric._can_resize3d_numpy_torch` (`antialias` excluded) | Trilinear `interpolate` has no antialias | Pending measurement |
+| `sampling3d._GRID_SAMPLER_3D_OUT_SUPPORTED` | `grid_sampler_3d` with `out` | Pending measurement |
+| `geometric._resize3d_torch_cpu` uint8 widening | [pytorch/pytorch#191907](https://github.com/pytorch/pytorch/issues/191907) open: CPU trilinear `interpolate` rejects uint8 | First release that accepts uint8 |
+
+## Glue with no upstream Issue
+
+Found during the audit; no Issue exists, so there is no removal condition yet.
+
+- `utils.maybe_process_in_chunks` callers in `filtering.py` (box blur, erode, dilate, convolve, unsharp mask above 4 channels).
+- `utils._clip_float16_opencv`: float16 `clip` through `cv2.min`/`cv2.max` on bit patterns.
+- `geometric._float16_nearest_integer_source`, `_warp_affine_float16`: float16 and two-byte pixels moved as integers through OpenCV.
+
+## Not upstream
+
+Not tracked here because upstream is unlikely to change: platform thresholds and routing, the `out=` ownership contract, explicit `layout`, and the `torch.from_numpy` limits (negative strides, read-only storage, byte order).

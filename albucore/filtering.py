@@ -77,6 +77,7 @@ def _identity_morphology_copy(
     return cast("ImageArrayT", image.copy(order="C")) if identity else None
 
 
+# upstream: opencv/opencv#30359 (open; PR #30360 open): remove when a release ships CV_16F erode and dilate.
 def _morphology_float16_nonnegative(
     img: ImageArrayT,
     kernel: NDArray[Any],

@@ -22,6 +22,7 @@ __all__ = [
     "tensor_to_numpy_storage",
 ]
 
+# upstream: pytorch/pytorch (no Issue yet): pending measurement of small-channel HWC to CHW copy.
 _MIN_SPLIT_PIXELS = 8192
 _MIN_ORIENTED_SPLIT_PIXELS = 32768
 _MIN_UINT8_DENSE_SPLIT_PIXELS = 6144
@@ -204,6 +205,8 @@ def _tensor_owner(base: object) -> torch.Tensor | None:
     return None
 
 
+# upstream: opencv/opencv#30216 (open), #30366 (PR open), #30360 (PR open): remove each uint16 view per shipped CV_16F
+# kernel.
 def _opencv_storage(array: np.ndarray) -> np.ndarray:
     # OpenCV's integer kernels copy float16 bit patterns without converting their values.
     return array.view(np.uint16) if array.dtype == np.float16 else array

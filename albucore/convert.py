@@ -24,6 +24,8 @@ _MIN_IMAGE_NDIM = 3
 _FLOAT16_MAX = 65_504
 
 
+# upstream: ashvardanian/NumKong#315 (open): remove when a release ships fused mixed-dtype affine (scale, round,
+# saturate).
 def _quantize_uint8_numkong(
     img: NDArray[np.float32],
     max_value: float,
@@ -68,6 +70,8 @@ def _convert_float_to_uint8(
         and img.flags.c_contiguous
         and (out is None or out.flags.c_contiguous)
     ):
+        # upstream: opencv/opencv#31625 (open; draft PR #31628): remove the float32 widening when a release ships
+        # #31628.
         if img.dtype == np.float16 and abs(scale) > _FLOAT16_MAX:
             # OpenCV casts the scale to half, where it overflows to inf and saturates every nonzero pixel.
             img = _cast_float_numpy(img, np.dtype(np.float32), out=None)
