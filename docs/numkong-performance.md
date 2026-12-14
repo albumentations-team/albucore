@@ -301,8 +301,11 @@ by `max_value` (default 255). Arithmetic, normalization, statistics, filtering, 
 
 Contiguous NumPy inputs use NumKong from 16,384 elements when its `skylake` capability is enabled. NumKong writes
 directly into `np.empty`, preserving independent writable storage and `OWNDATA`. Other CPU/layout/size regions
-retain NumPy's order-K cast. Special values, narrowing overflow, and non-default underflow handling keep NumPy's
-floating-error behavior; checking half finiteness through integer exponent bits avoids the slow x86 half ufunc.
+retain NumPy's order-K cast. Finite inputs (images, masks, volumes) are cast without a finiteness scan, so NumPy's narrowing overflow, underflow
+and invalid warnings are not raised. The `remap` vector-field casts (`vector_field=True`) keep a scan that routes NaN
+and other non-finite data to NumPy; checking half finiteness through integer exponent bits avoids the slow x86 half ufunc.
+Removing the scan from the other routes measured 1.0–1.45× faster on a NumKong route forced on M4 Max (one thread,
+128×160–768×1024×3); an x86 re-measurement is pending.
 
 On macOS ARM, contiguous Tensor casts from 61,440 elements use a NumPy view, one allocating cast, and zero-copy
 Tensor wrapping. Same-dtype calls retain identity. Tensor casts retain Torch's floating-error policy.

@@ -15,7 +15,7 @@ import torch
 import torch.nn.functional as torch_f
 from numpy.typing import NDArray
 
-from albucore._float_cast import _cast_float_numpy, _half_is_finite
+from albucore._float_cast import _cast_float_numpy
 from albucore._types import ArrayT, TensorImageLayout
 from albucore.affine3d import warp_affine3d
 from albucore.filter3d import gaussian_blur3d
@@ -1147,14 +1147,14 @@ def _remap_float16(
     if nearest_result is not None:
         return nearest_result
     wide_result = remap(
-        _cast_float_numpy(img, np.float32),
+        _cast_float_numpy(img, np.float32, vector_field=True),
         map_x,
         map_y,
         interpolation,
         border_mode,
         border_value,
     )
-    return _cast_float_numpy(wide_result, np.float16, out=cast("NDArray[np.float16] | None", dst))
+    return _cast_float_numpy(wide_result, np.float16, out=cast("NDArray[np.float16] | None", dst), vector_field=True)
 
 
 @overload
@@ -1702,10 +1702,7 @@ def _resize3d_numpy_linear_depth_one(volume: np.ndarray, size: tuple[int, int, i
     upper = min(lower + 1, depth - 1)
     right_weight = source_z - np.float32(lower)
 
-    source = volume
-    if volume.dtype == np.float16 and np.geterr()["invalid"] != "ignore" and not _half_is_finite(volume):
-        source = _cast_float_numpy(volume, np.float32)
-    working = _cast_float_numpy(source[lower : upper + 1], np.float32)
+    working = _cast_float_numpy(volume[lower : upper + 1], np.float32)
     result = np.multiply(working[:1], np.float32(1.0) - right_weight, order="C")
     result += working[-1:] * right_weight
     for axis in (1, 2):
