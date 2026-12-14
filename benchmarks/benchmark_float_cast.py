@@ -21,7 +21,6 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from albucore import exp, convert_dtype, median_blur, normalize_per_image, power, resize
-from albucore._float_cast import _numkong_cast_preserves_numpy_errors
 
 
 def measure(calls, repeats):
@@ -55,9 +54,7 @@ def numkong_cast(image, dtype):
     return result
 
 
-def guarded_torch_cast(image, dtype):
-    if not _numkong_cast_preserves_numpy_errors(image):
-        return image.astype(dtype)
+def torch_copy_cast(image, dtype):
     result = np.empty(image.shape, dtype=dtype)
     torch.from_numpy(result).copy_(torch.from_numpy(image))
     return result
@@ -133,7 +130,7 @@ def main():
                     calls["numkong_out"] = partial(numkong_cast, image, dtype)
                 if layout != "readonly" and all(s >= 0 for s in image.strides):
                     if image.flags.c_contiguous:
-                        calls["guarded_torch_out"] = partial(guarded_torch_cast, image, dtype)
+                        calls["torch_out"] = partial(torch_copy_cast, image, dtype)
                     tensor = torch.from_numpy(image)
                     target = torch.float32 if dtype == np.float32 else torch.float16
                     calls["torch"] = partial(tensor.to, target)

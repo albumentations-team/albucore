@@ -130,7 +130,7 @@ def version(name):
 
 metadata.version = version
 metadata.distributions = lambda: installed
-sys.argv = [sys.argv[0], '--memory-worker', 'guard', '--output', sys.argv[2]]
+sys.argv = [sys.argv[0], '--memory-worker', 'allocate', '--output', sys.argv[2]]
 benchmark['main']()
 """
     output = tmp_path / "metadata.json"
