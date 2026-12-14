@@ -324,8 +324,14 @@ def test_collect_artifact_errors_bounds_memory_and_detects_corruption(tmp_path) 
 
     corrupt_wheel = tmp_path / "corrupt-0.2.4-py3-none-any.whl"
     _write_wheel(corrupt_wheel, extra_files={"albucore/data.bin": b"hello world" * 100})
+    import struct
+
+    with zipfile.ZipFile(corrupt_wheel) as archive:
+        header_offset = archive.getinfo("albucore/data.bin").header_offset
     raw = bytearray(corrupt_wheel.read_bytes())
-    raw[len(raw) // 2] ^= 0xFF
+    name_len, extra_len = struct.unpack("<HH", raw[header_offset + 26 : header_offset + 30])
+    payload_start = header_offset + 30 + name_len + extra_len
+    raw[payload_start + 5] ^= 0xFF
     corrupt_wheel.write_bytes(bytes(raw))
     with pytest.raises((zipfile.BadZipFile, zlib.error)):
         collect_artifact_errors(corrupt_wheel, expected_license)
