@@ -106,7 +106,7 @@ def _median_blur_uint8(
     return result
 
 
-# upstream: opencv/opencv#30217 (open, no PR): remove when a release ships CV_16F medianBlur.
+# upstream: opencv/opencv#30217 (open; PR #30295 open): remove when a release ships CV_16F medianBlur.
 def _median_blur_float16_single_channel_5(img: NDArray[np.float16]) -> NDArray[np.float16]:
     """Use ordered CV_16U keys while preserving float32 NaN and signed-zero behavior."""
     bits = img.view(np.uint16)
@@ -134,7 +134,7 @@ def _median_blur_float16_single_channel_5(img: NDArray[np.float16]) -> NDArray[n
     return cast("NDArray[np.float16]", result.view(np.float16))
 
 
-# upstream: opencv/opencv#30217 (open, no PR): remove when a release ships CV_16F medianBlur.
+# upstream: opencv/opencv#30217 (open; PR #30295 open): remove when a release ships CV_16F medianBlur.
 def _median_blur_float16_nonnegative(img: NDArray[Any], ksize: int) -> NDArray[np.float16] | None:
     """Filter non-negative finite or infinite float16 data as CV_16U; None selects another route."""
     if img.dtype != np.float16 or ksize not in (3, 5):
@@ -160,7 +160,7 @@ def _use_median_blur_tensor_planes(img: torch.Tensor, ksize: int) -> bool:
     return True
 
 
-# upstream: opencv/opencv#30217 (open, no PR): remove when a release ships CV_16F medianBlur.
+# upstream: opencv/opencv#30217 (open; PR #30295 open): remove when a release ships CV_16F medianBlur.
 def _median_blur_tensor_planes(img: torch.Tensor, ksize: int) -> torch.Tensor:
     """Filter each channel plane of a contiguous Tensor without repacking."""
     if img.dtype == torch.float16:

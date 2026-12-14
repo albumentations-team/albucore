@@ -24,8 +24,8 @@ _MIN_IMAGE_NDIM = 3
 _FLOAT16_MAX = 65_504
 
 
-# upstream: ashvardanian/NumKong#315 (open): remove when a release ships fused mixed-dtype affine (scale, round,
-# saturate).
+# upstream: ashvardanian/NumKong#315 (open; PR #376 closed, none open): remove if a release ships a fused mixed-dtype
+# affine.
 def _quantize_uint8_numkong(
     img: NDArray[np.float32],
     max_value: float,

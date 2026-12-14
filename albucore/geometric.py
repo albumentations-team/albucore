@@ -317,7 +317,8 @@ def _convert_border_values(values: object, dtype: np.dtype) -> np.ndarray:
         return channel_values.astype(np.float32).astype(dtype)
 
 
-# upstream: opencv/opencv#30459 (open; PR #30470 open): remove when a release ships #30470 (one rule).
+# upstream: opencv/opencv#30459 (open; PR #30470 open; perspective half: PR #31527 merged 2026-12-11, unreleased on
+# main): remove when a release ships both.
 def _warp_nearest_view_dtype(dtype: np.dtype, channels: int) -> np.dtype | None:
     """Return the dtype whose 1, 3 or 4 channel view holds one whole pixel, if any.
 
@@ -334,7 +335,8 @@ def _warp_nearest_view_dtype(dtype: np.dtype, channels: int) -> np.dtype | None:
     return None
 
 
-# upstream: opencv/opencv#30459 (open; PR #30470 open): remove the ARM uint16 widening when a release ships #30470.
+# upstream: opencv/opencv#30459 (open; PR #30470 open; perspective half: PR #31527 merged 2026-12-11, unreleased on
+# main): remove when a release ships both.
 def _warp_nearest_kernel(
     perspective: bool,
     src: np.ndarray,
@@ -1528,8 +1530,8 @@ def resize(
             strip_result = _resize_uint8_linear_half_strips(cast("NDArray[np.uint8]", img), resolved_dsize)
             if strip_result is not None:
                 return strip_result
-            # upstream: opencv/opencv#31627 (open; fix in progress): uint8 linear accuracy at 1 and 4 channels;
-            # re-measure the per-channel-count resize routes once a release ships it.
+            # upstream: opencv/opencv#31627 (open; fix is PR #31547, open): serial uint8 linear accuracy at 1 and 4
+            # channels; then re-measure routes.
             # OpenCV's multi-channel uint8 linear kernels round differently from the single-channel one.
             return np.dstack(
                 [
@@ -1545,12 +1547,14 @@ def resize(
         nearest_result = _resize_float16_nearest(img, dsize, fx, fy, interpolation)
         if nearest_result is not None:
             return nearest_result
-        # upstream: opencv/opencv#30216 (open, no PR): remove the float32 widening when a release ships CV_16F resize.
+        # upstream: opencv/opencv#30216 (open; PR #30397 open): remove the float32 widening when a release ships CV_16F
+        # resize.
         result = resize(_cast_float_numpy(img, np.float32), dsize, fx, fy, interpolation)
         return _cast_float_numpy(result, np.float16)
 
     num_channels = get_num_channels(img)
     is_downscale = dsize[0] < img.shape[1] or dsize[1] < img.shape[0]
+    # upstream: opencv/opencv#31026 (PR merged 2026-11-27 on 5.x, unreleased after 5.1.0): confirm, then remove with it.
     if num_channels > MAX_OPENCV_WORKING_CHANNELS and interpolation == cv2.INTER_AREA and is_downscale:
         return maybe_process_in_chunks(cv2.resize, dsize=dsize, fx=fx, fy=fy, interpolation=interpolation)(img)
 
@@ -2013,8 +2017,8 @@ def _resize3d_torch_cpu(
             result = torch_f.interpolate(volume.unsqueeze(0), size=size, mode="nearest")
             return result.squeeze(0)
 
-        # upstream: pytorch/pytorch#191907 (open): remove the uint8 widening when CPU trilinear interpolate accepts
-        # uint8.
+        # upstream: pytorch/pytorch#191907 (open; PR #193017 closed unmerged): remove the uint8 widening when CPU
+        # trilinear accepts uint8.
         working_volume = volume if volume.dtype in (torch.float16, torch.float32) else volume.to(torch.float32)
         result = torch_f.interpolate(working_volume.unsqueeze(0), size=size, mode="trilinear", align_corners=False)
         if volume.dtype == torch.uint8:
