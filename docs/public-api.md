@@ -214,8 +214,9 @@ speed-over-bit-exactness tolerance; scales beyond the half range (above 65504) u
 quantization computes in float32. Contiguous half Tensors may quantize in half for exactly
 representable scales, within one uint8 unit of the wide result; other Tensor quantization uses float32.
 
-Large contiguous NumPy FP16↔FP32 casts use NumKong in the measured AVX-512 region when NumPy's
-floating-error policy is preserved. Large contiguous macOS ARM Tensor casts use NumPy storage conversion and
+Large contiguous NumPy FP16↔FP32 casts use NumKong in the measured AVX-512 region without a finiteness scan:
+images, masks and volumes are finite, so NumPy's narrowing overflow, underflow and invalid warnings are not raised
+(values and bits still match NumPy). Only the `remap` vector-field casts keep the scan and NumPy's exact cast for NaN. Large contiguous macOS ARM Tensor casts use NumPy storage conversion and
 zero-copy Tensor wrapping. These routes also preserve the explicit-output contract.
 
 ## NumPy and CPU Tensor bridge
