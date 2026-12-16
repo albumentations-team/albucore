@@ -47,6 +47,9 @@ def c_order_copy(array: _ArrayT) -> _ArrayT:
         >>> c_order_copy(np.zeros((5, 7, 3), dtype=np.uint8)[:, ::-1]).flags.c_contiguous
         True
     """
+    # A view that mirrors an axis of length one stays C-contiguous despite its negative stride.
+    if array.flags.c_contiguous:
+        return array
     copy = block_copy(array)
     return cast("_ArrayT", np.ascontiguousarray(array) if copy is None else copy)
 

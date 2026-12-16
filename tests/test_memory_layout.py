@@ -102,6 +102,15 @@ def test_c_order_copy_returns_contiguous_input() -> None:
     assert c_order_copy(array) is array
 
 
+@pytest.mark.parametrize("shape", [(40_000, 1, 3), (1, 40_000, 3)])
+def test_c_order_copy_returns_mirrored_length_one_axis_as_is(shape: tuple[int, ...]) -> None:
+    array = np.zeros(shape, dtype=np.uint8)
+    view = array[:, ::-1] if shape[1] == 1 else array[::-1]
+
+    assert view.flags.c_contiguous
+    assert c_order_copy(view) is view
+
+
 @pytest.mark.parametrize(("view", "kernel"), [("hflip", "flip"), ("cropped_rot180", "flip"), ("rot90", "transpose")])
 def test_c_order_copy_uses_the_block_kernel(monkeypatch: pytest.MonkeyPatch, view: str, kernel: str) -> None:
     calls = []
