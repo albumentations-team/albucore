@@ -994,56 +994,103 @@ def test_common_pointwise_tensor_routers_preserve_layout_dtype_and_values(
 
 
 @pytest.mark.parametrize(
-    ("channels", "pixels", "linux", "split"),
+    ("channels", "pixels", "dtype", "linux", "split"),
     [
-        (3, 6144, False, True),
-        (3, 4096, False, False),
-        (2, 6144, True, True),
-        (4, 4096, True, False),
-        (5, 12_288, False, True),
-        (5, 8_192, False, False),
-        (5, 20_480, True, True),
-        (5, 16_384, True, False),
+        (3, 4096, np.uint8, False, True),
+        (3, 2048, np.float32, False, False),
+        (2, 6144, np.uint8, True, True),
+        (4, 4096, np.uint8, True, False),
+        (3, 6144, np.float32, True, False),
+        (3, 8192, np.float32, True, True),
+        (5, 9216, np.uint8, False, True),
+        (5, 8192, np.uint8, False, False),
+        (9, 20_480, np.uint8, True, True),
+        (9, 16_384, np.uint8, True, False),
+        (5, 32_768, np.float16, True, True),
+        (5, 16_384, np.float16, True, False),
     ],
 )
-def test_dense_uint8_tensor_layout_splits_from_lowered_thresholds(
-    monkeypatch: pytest.MonkeyPatch, channels: int, pixels: int, linux: bool, split: bool
+def test_dense_tensor_layout_split_thresholds(
+    monkeypatch: pytest.MonkeyPatch, channels: int, pixels: int, dtype: type, linux: bool, split: bool
 ) -> None:
     import albucore.tensor_bridge as bridge
 
     monkeypatch.setattr(bridge, "_MACOS_ARM64", not linux)
     monkeypatch.setattr(bridge, "_LINUX_X86_64", linux)
-    monkeypatch.setattr(bridge, "_MIN_UINT8_DENSE_ORIENTED_SPLIT_PIXELS", 20_480 if linux else 12_288)
-    calls: list[int] = []
-    original = bridge._split_channel_last
-
-    def spy(*args: Any, **kwargs: Any) -> np.ndarray:
-        calls.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(bridge, "_split_channel_last", spy)
-    width = 64
     rng = np.random.default_rng(0)
-    array = rng.integers(0, 256, (pixels // width, width, channels), dtype=np.uint8)
+    array = rng.integers(0, 100, (pixels // 64, 64, channels)).astype(dtype)
+
+    assert (bridge._plane_route(array, channels) is bridge._split_channel_last) is split
     result = bridge.numpy_to_tensor_layout(array, "CHW", contiguous=True)
-    assert bool(calls) is split
     np.testing.assert_array_equal(result.numpy(), np.ascontiguousarray(array.transpose(2, 0, 1)))
 
 
-def test_float32_tensor_layout_keeps_original_split_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+_ORIENTATIONS = {
+    "vflip": lambda array: array[::-1],
+    "hflip": lambda array: array[:, ::-1],
+    "rot90": lambda array: np.rot90(array),
+    "transpose": lambda array: array.swapaxes(0, 1),
+    "crop": lambda array: array[1:-1, 1:-1],
+}
+
+
+@pytest.mark.parametrize(
+    ("linux", "view", "dtype", "channels", "size", "route"),
+    [
+        (True, "crop", np.uint8, 3, 100, None),
+        (True, "crop", np.uint8, 3, 225, "_split_channel_last"),
+        (True, "crop", np.uint8, 3, 224, "_copy_then_split"),
+        (True, "crop", np.uint8, 3, 448, "_split_into_aligned_planes"),
+        (True, "hflip", np.float32, 3, 448, None),
+        (True, "vflip", np.float32, 3, 448, None),
+        (True, "hflip", np.float16, 3, 448, None),
+        (True, "crop", np.float32, 9, 448, "_split_channel_last"),
+        (True, "transpose", np.uint8, 3, 225, "_transpose_channel_planes"),
+        (True, "transpose", np.uint8, 3, 512, "_copy_then_split"),
+        (True, "rot90", np.float32, 3, 224, None),
+        (True, "rot90", np.float32, 9, 448, "_transpose_channel_planes"),
+        (False, "crop", np.uint8, 3, 64, None),
+        (False, "crop", np.uint8, 3, 100, "_split_channel_last"),
+        (False, "hflip", np.float32, 4, 225, "_split_channel_last"),
+        (False, "transpose", np.uint8, 3, 225, "_transpose_channel_planes"),
+        (False, "transpose", np.uint8, 3, 512, "_copy_then_split"),
+        (False, "transpose", np.uint8, 2, 512, "_transpose_channel_planes"),
+        (False, "rot90", np.float32, 3, 225, None),
+        (False, "rot90", np.uint8, 9, 225, "_transpose_channel_planes"),
+    ],
+)
+def test_strided_tensor_layout_routes(
+    monkeypatch: pytest.MonkeyPatch, linux: bool, view: str, dtype: type, channels: int, size: int, route: str | None
+) -> None:
     import albucore.tensor_bridge as bridge
 
-    monkeypatch.setattr(bridge, "_MACOS_ARM64", True)
-    calls: list[int] = []
-    original = bridge._split_channel_last
+    monkeypatch.setattr(bridge, "_MACOS_ARM64", not linux)
+    monkeypatch.setattr(bridge, "_LINUX_X86_64", linux)
+    rng = np.random.default_rng(1)
+    side = size + 2 if view == "crop" else size
+    array = _ORIENTATIONS[view](rng.integers(0, 100, (side, side, channels)).astype(dtype))
 
-    def spy(*args: Any, **kwargs: Any) -> np.ndarray:
-        calls.append(1)
-        return original(*args, **kwargs)
+    selected = bridge._plane_route(array, channels)
 
-    monkeypatch.setattr(bridge, "_split_channel_last", spy)
-    bridge.numpy_to_tensor_layout(np.zeros((96, 64, 3), dtype=np.float32), "CHW", contiguous=True)
-    assert not calls
+    assert (selected.__name__ if selected else None) == route
+    result = bridge.numpy_to_tensor_layout(array, "CHW", contiguous=True)
+    assert result.is_contiguous()
+    np.testing.assert_array_equal(result.numpy(), np.ascontiguousarray(array.transpose(2, 0, 1)))
+
+
+@pytest.mark.parametrize("layout", ["NCHW", "CDHW"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.float16, np.float32])
+@pytest.mark.parametrize("channels", [3, 9])
+def test_transposed_plane_route_handles_leading_axes(layout: str, dtype: type, channels: int) -> None:
+    import albucore.tensor_bridge as bridge
+
+    rng = np.random.default_rng(2)
+    array = rng.integers(0, 100, (2, 37, 41, channels)).astype(dtype)[:, ::-1].swapaxes(1, 2)
+    axes = bridge._CHANNEL_LAST_TO_TENSOR[layout]
+
+    result = bridge._transpose_channel_planes(array, array.transpose(axes).shape, batched=layout == "NCHW")
+
+    np.testing.assert_array_equal(result, array.transpose(axes))
 
 
 @pytest.mark.parametrize("op", ["remap", "warp_affine", "warp_perspective"])

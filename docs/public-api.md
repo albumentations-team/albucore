@@ -234,11 +234,13 @@ a copy. Pass `contiguous=True` to require dense storage.
 `tensor_to_numpy_channel_last` exposes a validated CPU Tensor as a channel-last NumPy view.
 `tensor_to_numpy_storage` keeps its current axes.
 
-For measured interleaved layouts, the dense converter writes into the final channel planes. Routing depends on the
-platform, dtype, and strides. A mirrored or transposed view with one channel, or a large one with two to four channels
-that cannot be split directly, is first copied to channel-last order with `c_order_copy`'s block kernels. Linux x86_64
-splits only C-contiguous arrays: it copies large `uint8` and `float16` views first, and large transposed `float32`
-views. Callers can therefore pass the view without copying it themselves. Other views use the NumPy copy.
+With `contiguous=True`, the converter writes the channel planes of a view with 2 to 128 adjacent channels by the
+measured fastest route for its platform, dtype, size and strides, so callers can pass the view as is. On macOS ARM64 and
+Linux x86_64 the routes are: split the view into the planes; copy it to channel-last order with `c_order_copy`'s block
+kernels and split the copy; or, for transposed views, split along the dense rows and transpose each plane. Linux x86_64
+also writes some large cropped views into 64-byte-aligned planes. Small arrays and the cases where no route wins use the
+NumPy copy. On other platforms, and for one channel, large mirrored or transposed views are copied with the block
+kernels.
 See the [paired bridge benchmark](../benchmarks/benchmark_tensor_bridge.py) and the
 [block copy benchmark](../benchmarks/benchmark_c_order_copy.py).
 

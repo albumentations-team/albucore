@@ -7,7 +7,7 @@ from typing import Any, TypeVar, cast
 import cv2
 import numpy as np
 
-from albucore.utils import _LINUX_X86_64
+from albucore.utils import _LINUX_X86_64, _MACOS_ARM64
 
 __all__ = ["c_order_copy"]
 
@@ -27,6 +27,8 @@ _MIN_KERNEL_SIZE = 2048 if _LINUX_X86_64 else 1024
 # Three float32 channels: rotating a cropped view is faster as two flips than as `cv2.flip(..., -1)`.
 _TWO_PASS_ROTATION_PIXEL_BYTES = 12
 _PLANE_DIMENSIONS = 3
+# Bytes in one NEON register.
+_NEON_BYTES = 16
 
 
 def c_order_copy(array: _ArrayT) -> _ArrayT:
@@ -100,7 +102,9 @@ def _mirrored_copy(pixels: np.ndarray, *, rows_reversed: bool) -> np.ndarray | N
     # A contiguous view mirrors in one call, as rows of W pixels, or of H * W pixels for a 180 degree rotation.
     row = height * width if rows_reversed else width
     # The generic `cv2.flip` loop is slow on those long rows.
-    if opencv and contiguous and (not rows_reversed or pixel_bytes in _SPECIALIZED_PIXEL_BYTES):
+    # On macOS ARM64 one long row is several times slower than a 2D rotation when its length leaves a SIMD tail.
+    tail = _MACOS_ARM64 and rows_reversed and channels == 1 and height * width * pixels.itemsize % _NEON_BYTES
+    if opencv and contiguous and not tail and (not rows_reversed or pixel_bytes in _SPECIALIZED_PIXEL_BYTES):
         return cast("np.ndarray", cv2.flip(source.reshape(-1, row, channels), 1))
     if opencv and _padded_rows(source):
         result = np.empty(pixels.shape, dtype=pixels.dtype)

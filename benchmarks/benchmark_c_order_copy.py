@@ -1,14 +1,16 @@
 """Time block-kernel C-order copies of mirrored and transposed views against NumPy.
 
 `copy` rows compare `np.ascontiguousarray` (before) with `c_order_copy` (after). `bridge` rows compare copying to
-channel-last first (before) with passing the view to `numpy_to_tensor_layout` (after). Times are the median of five
-alternating runs, in microseconds per call, on one CPU thread.
+channel-last first (before) with passing the view to `numpy_to_tensor_layout` (after). With `--bridge-baseline`, the
+`bridge` rows take `numpy_to_tensor_layout` of that `tensor_bridge.py`, for example one from `git show`, as before.
+Times are the median of five alternating runs, in microseconds per call, on one CPU thread.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import importlib.util
 import json
 import os
 import platform
@@ -16,6 +18,7 @@ import sys
 from functools import partial
 from importlib.metadata import version
 from itertools import product
+from pathlib import Path
 from statistics import median
 from timeit import Timer
 
@@ -38,6 +41,8 @@ from albucore import c_order_copy
 from albucore.tensor_bridge import numpy_to_tensor_layout
 
 VIEWS = {
+    "identity": lambda x: x,
+    "vflip": lambda x: x[::-1],
     "hflip": lambda x: x[:, ::-1],
     "rot180": lambda x: x[::-1, ::-1],
     "transpose": lambda x: x.swapaxes(0, 1),
@@ -63,13 +68,22 @@ def _copy_then_bridge(view: np.ndarray) -> torch.Tensor:
     return numpy_to_tensor_layout(c_order_copy(view), "CHW", contiguous=True)
 
 
+def _baseline_bridge(path: Path):
+    spec = importlib.util.spec_from_file_location("baseline_tensor_bridge", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return partial(module.numpy_to_tensor_layout, layout="CHW", contiguous=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", type=int, nargs="+", default=[64, 96, 128, 224, 512, 1024])
     parser.add_argument("--channels", type=int, nargs="+", default=[1, 3, 4, 5, 9])
     parser.add_argument("--views", nargs="+", choices=VIEWS, default=list(VIEWS))
     parser.add_argument("--minimum-seconds", type=float, default=0.01)
+    parser.add_argument("--bridge-baseline", type=Path)
     args = parser.parse_args()
+    baseline = _baseline_bridge(args.bridge_baseline) if args.bridge_baseline else _copy_then_bridge
 
     cv2.setNumThreads(0)
     torch.set_num_threads(1)
@@ -95,7 +109,7 @@ def main() -> None:
         routes = {
             "copy": (partial(np.ascontiguousarray, view), partial(c_order_copy, view)),
             "bridge": (
-                partial(_copy_then_bridge, view),
+                partial(baseline, view),
                 partial(numpy_to_tensor_layout, view, "CHW", contiguous=True),
             ),
         }
