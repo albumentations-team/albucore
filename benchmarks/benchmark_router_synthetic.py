@@ -654,6 +654,9 @@ def _registry_functions() -> list[tuple[str, Callable[[Any, np.ndarray], Callabl
 
         return thunk
 
+    def cco(alb: Any, img: np.ndarray) -> Callable[[], object]:
+        return partial(alb.c_order_copy, img[:, ::-1])
+
     def hf(alb: Any, img: np.ndarray) -> Callable[[], object]:
         def thunk() -> None:
             alb.hflip(img)
@@ -805,6 +808,7 @@ def _registry_functions() -> list[tuple[str, Callable[[Any, np.ndarray], Callabl
         ("multiply_channel", mul_vec),
         ("normalize", norm),
         ("normalize_per_image", npi),
+        ("c_order_copy", cco),
         ("hflip", hf),
         ("vflip", vf),
         ("median_blur", mb),

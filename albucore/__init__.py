@@ -95,6 +95,7 @@ from .histogram import equalize_uint8, match_histograms_uint8
 from .lut import (
     apply_uint8_lut,
 )
+from .memory_layout import c_order_copy
 from .normalize import (
     normalize,
     normalize_per_image,
@@ -136,6 +137,7 @@ __all__ = [
     "add_weighted",
     "apply_uint8_lut",
     "box_blur",
+    "c_order_copy",
     "clip",
     "convert_dtype",
     "convolve",

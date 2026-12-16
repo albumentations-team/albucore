@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 from albucore._types import TensorLayout
+from albucore.memory_layout import block_copy, c_order_copy
 from albucore.utils import _LINUX_X86_64, _MACOS_ARM64
 
 __all__ = [
@@ -28,6 +29,13 @@ _MIN_ORIENTED_SPLIT_PIXELS = 32768
 _MIN_UINT8_DENSE_SPLIT_PIXELS = 6144
 _MIN_UINT8_DENSE_ORIENTED_SPLIT_PIXELS = 20_480 if _LINUX_X86_64 else 12_288
 _MIN_FLIP_PIXELS = 4096
+# Beyond this channel count, copying to channel-last before the channel-first copy costs more than it saves.
+_MAX_BLOCK_COPY_FIRST_CHANNELS = 4
+_FLOAT32_BYTES = 4
+# Linux x86_64 pixel counts from which a dense copy and split beats NumPy's channel-first copy of a strided view.
+_MIN_LINUX_UINT8_COPY_FIRST_PIXELS = 16_384
+_MIN_LINUX_HALF_COPY_FIRST_PIXELS = 32_768
+_MIN_LINUX_TRANSPOSED_FLOAT_COPY_FIRST_PIXELS = 262_144
 _HWC_DIMENSIONS = 3
 _OPENCV_INT_MAX = 2**31 - 1
 _OPENCV_COPY_DTYPES = frozenset(
@@ -114,7 +122,8 @@ def numpy_to_tensor_layout(
     Returns:
         A CPU Tensor with the input dtype in native byte order. Compatible writable storage
         is shared. If a dense layout requires a copy, eligible interleaved inputs are written
-        directly into the final channel planes.
+        directly into the final channel planes. Mirrored or transposed views that cannot be split
+        directly are copied with block kernels first, so callers can pass the view as is.
 
     Examples:
         >>> numpy_to_tensor_layout(np.zeros((5, 7, 3), dtype=np.uint8), "CHW", contiguous=True).shape
@@ -126,16 +135,51 @@ def numpy_to_tensor_layout(
         return numpy_to_tensor_storage(channel_first)
     if channel_first.flags.c_contiguous:
         return numpy_to_tensor_storage(channel_first, contiguous=True)
-    if 2 <= array.shape[-1] <= 5 and _can_split_channels(array, layout):
+    channels = array.shape[-1]
+    if 2 <= channels <= 5 and _can_split_channels(array):
         return torch.from_numpy(
             _split_channel_last(array, channel_first.shape, batched=layout in ("NCHW", "NCDHW")),
         )
+    dense = _copy_before_split(array)
+    if dense is not None:
+        return numpy_to_tensor_layout(dense, layout, contiguous=True)
     if channel_first.strides[-1] == -channel_first.itemsize:
         return torch.from_numpy(_contiguous_storage(channel_first))
     dtype = channel_first.dtype
     return torch.from_numpy(
         np.ascontiguousarray(channel_first, dtype=dtype if dtype.isnative else dtype.newbyteorder("=")),
     )
+
+
+def _copy_before_split(array: np.ndarray) -> np.ndarray | None:
+    """Copy a view to channel-last C order where that beats writing its channel planes from the view."""
+    channels = array.shape[-1]
+    if array.flags.c_contiguous or channels > _MAX_BLOCK_COPY_FIRST_CHANNELS:
+        return None
+    # One channel needs no second pass, and `_contiguous_storage` flips a dense mirrored plane with less overhead.
+    if channels == 1:
+        mirrored_dense = (
+            array.strides[-2] == -array.itemsize
+            and array.dtype in _OPENCV_FLIP_DTYPES
+            and array[..., ::-1, :].flags.c_contiguous
+        )
+        return None if mirrored_dense else block_copy(array)
+    if array.dtype not in _OPENCV_COPY_DTYPES:
+        return None
+    pixels = array.size // channels
+    if not _LINUX_X86_64:
+        large = pixels >= _MIN_SPLIT_PIXELS * (2 if array.itemsize == _FLOAT32_BYTES else 1)
+        return block_copy(array) if large else None
+    if array.itemsize == 1:
+        minimum = _MIN_LINUX_UINT8_COPY_FIRST_PIXELS
+    elif array.itemsize < _FLOAT32_BYTES:
+        minimum = _MIN_LINUX_HALF_COPY_FIRST_PIXELS
+    elif abs(array.strides[-3]) < abs(array.strides[-2]):
+        minimum = _MIN_LINUX_TRANSPOSED_FLOAT_COPY_FIRST_PIXELS
+    else:
+        return None
+    # Linux x86_64 splits only dense arrays, so crops are worth copying there as well.
+    return c_order_copy(array) if pixels >= minimum else None
 
 
 def numpy_to_tensor_storage(array: np.ndarray, *, contiguous: bool = False) -> torch.Tensor:
@@ -261,7 +305,7 @@ def _write_channel_planes(source: np.ndarray, planes: list[np.ndarray], mapping:
         cv2.mixChannels([source], planes, mapping)
 
 
-def _can_split_channels(array: np.ndarray, layout: TensorLayout) -> bool:
+def _can_split_channels(array: np.ndarray) -> bool:
     channels = array.shape[-1]
     minimum = _MIN_ORIENTED_SPLIT_PIXELS if channels == 5 else _MIN_SPLIT_PIXELS
     dense_minimum = minimum
@@ -276,18 +320,19 @@ def _can_split_channels(array: np.ndarray, layout: TensorLayout) -> bool:
         return False
     if array.flags.c_contiguous:
         return True
+    # upstream: https://github.com/opencv/opencv/issues/31694, fixed by https://github.com/opencv/opencv/pull/31696
+    # On Linux x86_64 `cv2.split` of padded rows is up to 12 times slower when an output plane starts 16 bytes off a
+    # 32-byte boundary, as half of NumPy's allocations do. Splitting a dense copy does not depend on the address.
+    if _LINUX_X86_64:
+        return False
 
     area = int(array.shape[-3]) * int(array.shape[-2])
-    return area >= minimum and _can_split_strided(array, layout, channels, area) and _interleaved_rows(array)
+    return area >= minimum and _can_split_strided(array, channels, area) and _interleaved_rows(array)
 
 
-def _can_split_strided(array: np.ndarray, layout: TensorLayout, channels: int, area: int) -> bool:
+def _can_split_strided(array: np.ndarray, channels: int, area: int) -> bool:
     reverse_rows = array.strides[-3] < 0
     reverse_cols = array.strides[-2] < 0
-    if _LINUX_X86_64:
-        if array.dtype == np.uint8 and channels < 5:
-            return not reverse_rows or area >= _MIN_ORIENTED_SPLIT_PIXELS
-        return channels < 5 and layout in ("CHW", "NCHW") and not (reverse_rows or reverse_cols)
     if not reverse_rows:
         return True
     if area < _MIN_ORIENTED_SPLIT_PIXELS or (channels == 2 and array.itemsize == 4):
@@ -336,7 +381,8 @@ def _contiguous_storage(array: np.ndarray) -> np.ndarray:
             for index in np.ndindex(source.shape[:-2]):
                 cv2.flip(source[index], -1, dst=output[index])
             return output.view(array.dtype)
-    return np.ascontiguousarray(array, dtype=dtype)
+    copy = block_copy(array)
+    return np.ascontiguousarray(array, dtype=dtype) if copy is None else copy
 
 
 def dispatch_tensor_image(

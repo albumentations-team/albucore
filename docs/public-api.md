@@ -126,6 +126,7 @@ operands use the native CPU operation when that preserves the declared result dt
 - **Histogram:** `equalize_uint8`, `match_histograms_uint8` (from `albucore.histogram`)
 - **Uint8 LUT (`albucore.lut`):** `apply_uint8_lut` (shared or per-channel tables, with explicit `out`)
 - **Conversion (`albucore.convert`):** `convert_dtype(img, dtype, *, max_value=None, out=None)`; see the conversion contract below.
+- **Memory layout (`albucore.memory_layout`):** `c_order_copy`; see the NumPy and CPU Tensor bridge section.
 - **Geometry / misc:** `hflip`, `vflip`, `median_blur`, `matmul`, `pairwise_distances_squared`
 - **Stats:** `mean`, `std`, `mean_std`, `reduce_sum` (from `albucore.stats`)
 - **Geometric:** `copy_make_border`, `flip_volume`, `gaussian_blur3d`, `remap`, `resize`, `resize3d`, `rot90_volume`, `transpose_volume`, `warp_affine`, `warp_affine3d`, `warp_perspective`.
@@ -234,8 +235,19 @@ a copy. Pass `contiguous=True` to require dense storage.
 `tensor_to_numpy_storage` keeps its current axes.
 
 For measured interleaved layouts, the dense converter writes into the final channel planes. Routing depends on the
-platform, dtype, and strides. Spatial transposes, quarter-turns, and other general strides use the NumPy copy.
-See the [paired bridge benchmark](../benchmarks/benchmark_tensor_bridge.py).
+platform, dtype, and strides. A mirrored or transposed view with one channel, or a large one with two to four channels
+that cannot be split directly, is first copied to channel-last order with `c_order_copy`'s block kernels. Linux x86_64
+splits only C-contiguous arrays: it copies large `uint8` and `float16` views first, and large transposed `float32`
+views. Callers can therefore pass the view without copying it themselves. Other views use the NumPy copy.
+See the [paired bridge benchmark](../benchmarks/benchmark_tensor_bridge.py) and the
+[block copy benchmark](../benchmarks/benchmark_c_order_copy.py).
+
+`c_order_copy(array)` returns a C-contiguous version of an `(H, W)` or `(..., H, W, C)` NumPy array, equal to
+`np.ascontiguousarray(array)`; a C-contiguous input is returned as is. NumPy copies mirrored and transposed views element
+by element, so these use `cv2.flip`, `cv2.transpose` or `np.take`, including flips and rotations of cropped views. Arrays
+under 6144 single-channel or 1024 multi-channel elements (32768 and 2048 on Linux x86_64), crops, vertical flips and other
+layouts use NumPy.
+`numpy_to_tensor_storage(..., contiguous=True)` uses the same kernels.
 
 ## Backend-specific imports (submodule-only)
 

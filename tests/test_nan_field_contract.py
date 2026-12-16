@@ -162,6 +162,17 @@ def test_numpy_to_tensor_layout_keeps_nan_for_flipped_and_strided_views(dtype: t
 
 
 @pytest.mark.parametrize("dtype", FIELD_DTYPES)
+@pytest.mark.parametrize("channels", FIELD_CHANNELS)
+def test_bridges_keep_nan_in_block_copied_views(dtype: type[np.floating], channels: int) -> None:
+    field = _field((97, 101, channels), dtype)
+    for view in (field[:, ::-1], field[::-1, ::-1], field.swapaxes(0, 1), field[1:-1, -2:0:-1]):
+        tensor = numpy_to_tensor_layout(view, "CHW", contiguous=True)
+
+        _assert_same(tensor_to_numpy_channel_last(tensor, "CHW"), view)
+        _assert_same(tensor_to_numpy_storage(numpy_to_tensor_storage(view, contiguous=True)), view)
+
+
+@pytest.mark.parametrize("dtype", FIELD_DTYPES)
 def test_storage_bridges_keep_nan_exactly(dtype: type[np.floating]) -> None:
     field = _field((4, 5, 3), dtype)
 
