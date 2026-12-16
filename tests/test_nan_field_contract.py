@@ -162,6 +162,40 @@ def test_numpy_to_tensor_layout_keeps_nan_for_flipped_and_strided_views(dtype: t
 
 
 @pytest.mark.parametrize("dtype", FIELD_DTYPES)
+@pytest.mark.parametrize("channels", FIELD_CHANNELS)
+def test_bridges_keep_nan_in_block_copied_views(dtype: type[np.floating], channels: int) -> None:
+    field = _field((97, 101, channels), dtype)
+    for view in (field[:, ::-1], field[::-1, ::-1], field.swapaxes(0, 1), field[1:-1, -2:0:-1]):
+        tensor = numpy_to_tensor_layout(view, "CHW", contiguous=True)
+
+        _assert_same(tensor_to_numpy_channel_last(tensor, "CHW"), view)
+        _assert_same(tensor_to_numpy_storage(numpy_to_tensor_storage(view, contiguous=True)), view)
+
+
+@pytest.mark.parametrize("linux", [True, False])
+@pytest.mark.parametrize("dtype", FIELD_DTYPES)
+def test_every_plane_route_keeps_nan(monkeypatch: pytest.MonkeyPatch, dtype: type[np.floating], *, linux: bool) -> None:
+    import albucore.tensor_bridge as bridge
+
+    monkeypatch.setattr(bridge, "_LINUX_X86_64", linux)
+    monkeypatch.setattr(bridge, "_MACOS_ARM64", not linux)
+    routes = set()
+    for channels in (3, 9):
+        field = _field((450, 450, channels), dtype)
+        for view in (field[1:-1, 1:-1], field[:, ::-1], field.swapaxes(0, 1), np.rot90(field)):
+            route = bridge._plane_route(view, channels)
+            routes.add(route.__name__ if route else None)
+
+            tensor = numpy_to_tensor_layout(view, "CHW", contiguous=True)
+
+            _assert_same(tensor_to_numpy_channel_last(tensor, "CHW"), view)
+    expected = {"_split_channel_last", "_transpose_channel_planes", "_copy_then_split"}
+    if linux:
+        expected.add("_split_into_aligned_planes")
+    assert routes >= expected
+
+
+@pytest.mark.parametrize("dtype", FIELD_DTYPES)
 def test_storage_bridges_keep_nan_exactly(dtype: type[np.floating]) -> None:
     field = _field((4, 5, 3), dtype)
 
