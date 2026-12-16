@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 TORCH_MIN_ELEMENTS = 512 * 1024
 TORCH_FLOAT16_TO_UINT8_MIN_ELEMENTS = 12_288
 
+# upstream: pytorch/pytorch#188792, fixed in Torch 2.16. Torch sends float sqrt, exp and other unary ops to MKL VML,
+# which picks a kernel on its first call without synchronization: a first call from several threads can compute one
+# thread's chunk with about half the bits. One serial call settles the choice for every VML function.
+torch.sqrt(torch.ones(1, dtype=torch.float32, device="cpu"))
+
 
 def _is_torch_compatible_array(array: np.ndarray, *, minimum_elements: int | None = None) -> bool:
     """Check whether a NumPy array can use a measured Torch CPU route without an input repair copy."""

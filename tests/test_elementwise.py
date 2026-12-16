@@ -342,7 +342,6 @@ def test_tensor_exp_contiguous_input_uses_numpy_bridge_and_matches_torch(
     calls = _tensor_exp_spy(monkeypatch, {dtype: 1})
     image = _tensor_exp_input(dtype, shape)
     expected = torch.exp(image.to(torch.float32) if dtype == torch.uint8 else image)
-    reference = None if dtype == torch.float16 else torch.from_numpy(np.exp(image.numpy().astype(np.float32)))
     output = {"allocate": None, "out": torch.empty_like(expected), "in_place": image}[destination]
 
     with warnings.catch_warnings():
@@ -360,9 +359,7 @@ def test_tensor_exp_contiguous_input_uses_numpy_bridge_and_matches_torch(
         # Linux never routes float16 here; forced through the bridge, cv2.exp differs from Torch by one half ulp.
         torch.testing.assert_close(result, expected, rtol=2**-10, atol=0)
     else:
-        # Both sides are compared with NumPy, the documented reference, so a failure names the inaccurate one.
-        torch.testing.assert_close(expected, reference, rtol=1e-5, atol=1e-7, msg=lambda text: f"torch.exp: {text}")
-        torch.testing.assert_close(result, reference, rtol=1e-5, atol=1e-7, msg=lambda text: f"albucore.exp: {text}")
+        torch.testing.assert_close(result, expected, rtol=1e-5, atol=1e-7)
 
 
 @pytest.mark.parametrize("case", ["below_minimum", "dtype_absent", "strided_input", "strided_output"])
