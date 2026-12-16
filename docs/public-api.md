@@ -126,6 +126,7 @@ operands use the native CPU operation when that preserves the declared result dt
 - **Histogram:** `equalize_uint8`, `match_histograms_uint8` (from `albucore.histogram`)
 - **Uint8 LUT (`albucore.lut`):** `apply_uint8_lut` (shared or per-channel tables, with explicit `out`)
 - **Conversion (`albucore.convert`):** `convert_dtype(img, dtype, *, max_value=None, out=None)`; see the conversion contract below.
+- **Memory layout (`albucore.memory_layout`):** `c_order_copy`; see the NumPy and CPU Tensor bridge section.
 - **Geometry / misc:** `hflip`, `vflip`, `median_blur`, `matmul`, `pairwise_distances_squared`
 - **Stats:** `mean`, `std`, `mean_std`, `reduce_sum` (from `albucore.stats`)
 - **Geometric:** `copy_make_border`, `flip_volume`, `gaussian_blur3d`, `remap`, `resize`, `resize3d`, `rot90_volume`, `transpose_volume`, `warp_affine`, `warp_affine3d`, `warp_perspective`.
@@ -233,9 +234,24 @@ a copy. Pass `contiguous=True` to require dense storage.
 `tensor_to_numpy_channel_last` exposes a validated CPU Tensor as a channel-last NumPy view.
 `tensor_to_numpy_storage` keeps its current axes.
 
-For measured interleaved layouts, the dense converter writes into the final channel planes. Routing depends on the
-platform, dtype, and strides. Spatial transposes, quarter-turns, and other general strides use the NumPy copy.
-See the [paired bridge benchmark](../benchmarks/benchmark_tensor_bridge.py).
+With `contiguous=True`, the converter writes the channel planes of a view with 2 to 128 adjacent channels by the
+measured fastest route for its platform, dtype, size and strides, so callers can pass the view as is. On macOS ARM64 and
+Linux x86_64 the routes are: split the view into the planes; copy it to channel-last order with `c_order_copy`'s block
+kernels and split the copy; or, for transposed views, split along the dense rows and transpose each plane. Linux x86_64
+also writes some large cropped views into 64-byte-aligned planes. The two routes that copy or split first hold a second
+full-size buffer during the call, so peak memory is the input plus twice the result; this trades memory for speed, and a
+caller short of memory can copy `array.transpose(...)` with NumPy instead. Small arrays and the cases where no route wins use the
+NumPy copy. On other platforms, and for one channel, large mirrored or transposed views are copied with the block
+kernels.
+See the [paired bridge benchmark](../benchmarks/benchmark_tensor_bridge.py) and the
+[block copy benchmark](../benchmarks/benchmark_c_order_copy.py).
+
+`c_order_copy(array)` returns a C-contiguous version of an `(H, W)` or `(..., H, W, C)` NumPy array, equal to
+`np.ascontiguousarray(array)`; a C-contiguous input is returned as is. NumPy copies mirrored and transposed views element
+by element, so these use `cv2.flip`, `cv2.transpose` or `np.take`, including flips and rotations of cropped views. Arrays
+under 6144 single-channel or 1024 multi-channel elements (32768 and 2048 on Linux x86_64), crops, vertical flips and other
+layouts use NumPy.
+`numpy_to_tensor_storage(..., contiguous=True)` uses the same kernels.
 
 ## Backend-specific imports (submodule-only)
 

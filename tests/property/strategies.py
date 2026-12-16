@@ -24,7 +24,9 @@ def hwc_images(
     if dtype == np.dtype("uint8"):
         elements: Any = st.integers(min_value=0, max_value=255)
     else:
-        elements = st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False, width=32)
+        # Hypothesis rejects generated values that the array dtype would round.
+        width = 16 if dtype == np.dtype("float16") else 32
+        elements = st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False, width=width)
 
     arr = draw(hnp.arrays(dtype=dtype, shape=shape, elements=elements))
     return np.ascontiguousarray(arr)
