@@ -238,7 +238,9 @@ With `contiguous=True`, the converter writes the channel planes of a view with 2
 measured fastest route for its platform, dtype, size and strides, so callers can pass the view as is. On macOS ARM64 and
 Linux x86_64 the routes are: split the view into the planes; copy it to channel-last order with `c_order_copy`'s block
 kernels and split the copy; or, for transposed views, split along the dense rows and transpose each plane. Linux x86_64
-also writes some large cropped views into 64-byte-aligned planes. Small arrays and the cases where no route wins use the
+also writes some large cropped views into 64-byte-aligned planes. The two routes that copy or split first hold a second
+full-size buffer during the call, so peak memory is the input plus twice the result; this trades memory for speed, and a
+caller short of memory can copy `array.transpose(...)` with NumPy instead. Small arrays and the cases where no route wins use the
 NumPy copy. On other platforms, and for one channel, large mirrored or transposed views are copied with the block
 kernels.
 See the [paired bridge benchmark](../benchmarks/benchmark_tensor_bridge.py) and the
