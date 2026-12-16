@@ -2028,12 +2028,36 @@ def _resize3d_torch_cpu(
         return result.squeeze(0)
 
 
+# Pixel byte sizes `cv2.transpose` moves as one unit.
+_OPENCV_TRANSPOSE_PIXEL_BYTES = frozenset({1, 2, 3, 4, 6, 8, 12, 16, 24, 32})
+
+
+def _write_resize3d_result(result: np.ndarray, out: np.ndarray) -> None:
+    """Copy a DHWC result into `out`, with OpenCV block kernels for the transposed views the resize routes return."""
+    if not result.flags.c_contiguous and out.flags.c_contiguous:
+        depth, height, width, channels = out.shape
+        source = result.view(np.uint16) if result.dtype == np.float16 else result
+        target = out.view(np.uint16) if out.dtype == np.float16 else out
+        columns = source.reshape(depth, height * width, channels).transpose(1, 0, 2)
+        if columns.flags.c_contiguous and channels * out.itemsize in _OPENCV_TRANSPOSE_PIXEL_BYTES:
+            cv2.transpose(columns, dst=target.reshape(depth, height * width, channels))
+            return
+        planes = [source[..., channel] for channel in range(channels)]
+        if channels <= _MAX_OPENCV_CHANNELS and all(plane.flags.c_contiguous for plane in planes):
+            rows = [plane.reshape(depth * height, width) for plane in planes]
+            cv2.merge(rows, dst=target.reshape(depth * height, width, channels))
+            return
+    np.copyto(out, result)
+
+
 @overload
 def resize3d(
     volume: ArrayT,
     size: tuple[int, int, int],
     interpolation: int = cv2.INTER_LINEAR,
     antialias: bool = False,
+    *,
+    out: ArrayT | None = None,
 ) -> ArrayT: ...
 
 
@@ -2043,6 +2067,8 @@ def resize3d(
     size: tuple[int, int, int],
     interpolation: int = cv2.INTER_LINEAR,
     antialias: bool = False,
+    *,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor: ...
 
 
@@ -2051,6 +2077,8 @@ def resize3d(
     size: tuple[int, int, int],
     interpolation: int = cv2.INTER_LINEAR,
     antialias: bool = False,
+    *,
+    out: np.ndarray | torch.Tensor | None = None,
 ) -> np.ndarray | torch.Tensor:
     """Resize one volume along its depth, height, and width axes.
 
@@ -2080,10 +2108,31 @@ def resize3d(
         interpolation: ``cv2.INTER_LINEAR`` or ``cv2.INTER_NEAREST``.
         antialias: For NumPy linear interpolation, use ``INTER_AREA`` on shrinking axes. The caller must pass
             ``False`` for the Torch contract because Torch does not support antialiased trilinear interpolation.
+        out: Optional caller-owned output in the input container, with the input dtype and the output shape. The
+            result is written there and `out` is returned. A C-contiguous NumPy ``out`` receives the transposed
+            results of most routes through OpenCV block kernels, much faster than copying the returned view.
 
     Returns:
-        Resized volume in the same container and layout as ``volume``. An identity resize returns ``volume`` itself.
+        Resized volume in the same container and layout as ``volume``, or ``out``. Without ``out``, an identity
+        resize returns ``volume`` itself.
     """
+    result = _resize3d(volume, size, interpolation, antialias)
+    if out is None:
+        return result
+    if isinstance(out, torch.Tensor):
+        out.copy_(cast("torch.Tensor", result))
+    else:
+        _write_resize3d_result(cast("np.ndarray", result), out)
+    return out
+
+
+def _resize3d(
+    volume: np.ndarray | torch.Tensor,
+    size: tuple[int, int, int],
+    interpolation: int,
+    antialias: bool,
+) -> np.ndarray | torch.Tensor:
+    """Run the measured route for one volume and return its result in whatever strides the route produces."""
     if isinstance(volume, np.ndarray):
         if volume.shape[:3] == size:
             return volume

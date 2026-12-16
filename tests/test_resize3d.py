@@ -469,3 +469,57 @@ def test_resize3d_float16_nearest_with_antialias_uses_area_filtering() -> None:
 
     assert result.dtype == np.float16
     assert result[0, 0, 0, 0] == np.float16(1.0)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float16, np.float32])
+@pytest.mark.parametrize("channels", [1, 3, 5, 9])
+@pytest.mark.parametrize(
+    ("shape", "size"),
+    [
+        ((4, 16, 20), (8, 32, 40)),
+        ((8, 32, 40), (4, 16, 20)),
+        ((4, 16, 20), (4, 32, 40)),
+        ((4, 16, 20), (8, 16, 20)),
+        ((4, 16, 20), (1, 8, 10)),
+        ((4, 1, 1), (8, 1, 1)),
+        ((1, 16, 20), (1, 8, 10)),
+        ((4, 16, 20), (4, 16, 20)),
+    ],
+)
+def test_resize3d_numpy_out_receives_the_returned_result(
+    dtype: type[np.generic],
+    channels: int,
+    shape: tuple[int, int, int],
+    size: tuple[int, int, int],
+) -> None:
+    volume = (np.random.default_rng(0).random((*shape, channels)) * 255).astype(dtype)
+    for interpolation in (cv2.INTER_LINEAR, cv2.INTER_NEAREST):
+        expected = resize3d(volume, size, interpolation)
+        out = np.zeros_like(expected, order="C")
+        batch_item = np.zeros((2, *expected.shape), dtype=dtype)
+
+        assert resize3d(volume, size, interpolation, out=out) is out
+        resize3d(volume, size, interpolation, out=batch_item[1])
+
+        np.testing.assert_array_equal(out, expected)
+        np.testing.assert_array_equal(batch_item[1], expected)
+        assert not batch_item[0].any()
+
+
+def test_resize3d_numpy_out_accepts_strided_destination() -> None:
+    volume = np.random.default_rng(1).integers(0, 256, (4, 16, 20, 3), dtype=np.uint8)
+    out = np.zeros((8, 32, 80, 3), dtype=np.uint8)[:, :, ::2]
+
+    resize3d(volume, (8, 32, 40), out=out)
+
+    np.testing.assert_array_equal(out, resize3d(volume, (8, 32, 40)))
+
+
+@pytest.mark.parametrize("size", [(8, 32, 40), (4, 16, 20)])
+def test_resize3d_torch_out_receives_the_returned_result(size: tuple[int, int, int]) -> None:
+    volume = torch.from_numpy(np.random.default_rng(2).random((3, 4, 16, 20), dtype=np.float32))
+    expected = resize3d(volume, size)
+    out = torch.empty_like(expected)
+
+    assert resize3d(volume, size, out=out) is out
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
