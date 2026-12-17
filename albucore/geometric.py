@@ -2034,12 +2034,15 @@ _OPENCV_TRANSPOSE_PIXEL_BYTES = frozenset({1, 2, 3, 4, 6, 8, 12, 16, 24, 32})
 
 def _write_resize3d_result(result: np.ndarray, out: np.ndarray) -> None:
     """Copy a DHWC result into `out`, with OpenCV block kernels for the transposed views the resize routes return."""
-    if not result.flags.c_contiguous and out.flags.c_contiguous:
+    # An identity resize passes the input itself, which may overlap `out`; only `np.copyto` reads it before writing.
+    if not result.flags.c_contiguous and out.flags.c_contiguous and not np.may_share_memory(result, out):
         depth, height, width, channels = out.shape
         source = result.view(np.uint16) if result.dtype == np.float16 else result
         target = out.view(np.uint16) if out.dtype == np.float16 else out
-        columns = source.reshape(depth, height * width, channels).transpose(1, 0, 2)
-        if columns.flags.c_contiguous and channels * out.itemsize in _OPENCV_TRANSPOSE_PIXEL_BYTES:
+        # `(H, W, D, C)` order; contiguity is checked before flattening, so no reshape can copy the volume.
+        interleaved = source.transpose(1, 2, 0, 3)
+        if interleaved.flags.c_contiguous and channels * out.itemsize in _OPENCV_TRANSPOSE_PIXEL_BYTES:
+            columns = interleaved.reshape(height * width, depth, channels)
             cv2.transpose(columns, dst=target.reshape(depth, height * width, channels))
             return
         planes = [source[..., channel] for channel in range(channels)]

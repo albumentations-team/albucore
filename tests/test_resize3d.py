@@ -515,11 +515,29 @@ def test_resize3d_numpy_out_accepts_strided_destination() -> None:
     np.testing.assert_array_equal(out, resize3d(volume, (8, 32, 40)))
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.float16, np.float32])
+@pytest.mark.parametrize("channels", [1, 3, 5])
 @pytest.mark.parametrize("size", [(8, 32, 40), (4, 16, 20)])
-def test_resize3d_torch_out_receives_the_returned_result(size: tuple[int, int, int]) -> None:
-    volume = torch.from_numpy(np.random.default_rng(2).random((3, 4, 16, 20), dtype=np.float32))
+def test_resize3d_torch_out_receives_the_returned_result(
+    dtype: type[np.generic],
+    channels: int,
+    size: tuple[int, int, int],
+) -> None:
+    array = (np.random.default_rng(2).random((channels, 4, 16, 20)) * 255).astype(dtype)
+    volume = torch.from_numpy(array)
     expected = resize3d(volume, size)
     out = torch.empty_like(expected)
 
     assert resize3d(volume, size, out=out) is out
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+def test_resize3d_numpy_identity_out_may_overlap_a_transposed_input() -> None:
+    storage = np.random.default_rng(3).integers(0, 256, 4 * 16 * 20 * 3 + 3, dtype=np.uint8)
+    volume = storage[:-3].reshape(16, 20, 4, 3).transpose(2, 0, 1, 3)
+    out = storage[3:].reshape(4, 16, 20, 3)
+    expected = volume.copy()
+
+    resize3d(volume, (4, 16, 20), out=out)
+
+    np.testing.assert_array_equal(out, expected)
