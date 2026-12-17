@@ -647,7 +647,7 @@ ROUTER_CONTRACTS: dict[str, RouterContract] = {
         values=(VALUE_DSIZE, VALUE_INTERPOLATION, VALUE_ANTIALIAS),
         output_shape="requested D/H/W plus input channels",
         output_dtype="same as input",
-        aliasing="identity returns input; a shape-changing resize does not alias input",
+        aliasing="without out, identity returns input and a shape-changing resize does not alias input; returns out",
         reference=(
             "half-pixel linear or nearest 3D resize; Tensor all-axis linear upscale may use the "
             "benchmark-selected NumPy/OpenCV bridge"
